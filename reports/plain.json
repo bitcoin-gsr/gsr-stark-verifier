@@ -1,0 +1,29 @@
+{
+ "script": "plain",
+ "plain_script_bytes": 160600,
+ "script_bytes": 160600,
+ "witness_items": 762,
+ "witness_bytes": 227724,
+ "gsr_check": "well-formed; witness items: 762; 0 errors, 0 warnings, 0 lints",
+ "ok": true,
+ "error": null,
+ "transaction_weight": 390426,
+ "varops_budget": 3903760000,
+ "varops": 1767185586,
+ "unrolled_bytes": 3361215,
+ "macro_references": 15553,
+ "sha256_calls": 4712,
+ "peak_stack_entries": 2652,
+ "peak_stack_bytes": 334152,
+ "peak_element_bytes": 16384,
+ "varops_share_of_budget": 0.4527,
+ "regtest": {
+  "node_version": "/Satoshi:32.99.0/",
+  "weight": 390426,
+  "mempool_allowed": true,
+  "reject_reason": null,
+  "txid": "e824c45ac1680f795b4162ea5d772f0d97c4144c6ba8285e62761b43af91caba",
+  "mined": true,
+  "height": 534
+ }
+}

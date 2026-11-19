@@ -1,0 +1,372 @@
+diff --git a/risc0/build_kernel/src/lib.rs b/risc0/build_kernel/src/lib.rs
+index 0eca9771..7f5d3d6c 100644
+--- a/risc0/build_kernel/src/lib.rs
++++ b/risc0/build_kernel/src/lib.rs
+@@ -127,6 +127,13 @@ impl KernelBuild {
+         match &self.kernel_type {
+             KernelType::Cpp => self.compile_cpp(output),
+             KernelType::Cuda => self.compile_cuda(output),
++            // Local build switch: CPU kernels only, for hosts without Apple's Metal toolchain.
++            KernelType::Metal if env::var("RISC0_SKIP_METAL").is_ok() => {
++                let out_dir = env::var("OUT_DIR").map(PathBuf::from).unwrap();
++                let out_path = out_dir.join("skip-".to_string() + output).with_extension("metallib");
++                fs::write(&out_path, b"").unwrap();
++                println!("cargo:{}={}", output, out_path.display());
++            }
+             KernelType::Metal => self.compile_metal(output),
+         }
+     }
+diff --git a/risc0/circuit/recursion/src/prove/hal/cpu.rs b/risc0/circuit/recursion/src/prove/hal/cpu.rs
+index ebad19a0..c46954b0 100644
+--- a/risc0/circuit/recursion/src/prove/hal/cpu.rs
++++ b/risc0/circuit/recursion/src/prove/hal/cpu.rs
+@@ -25,6 +25,7 @@ use risc0_zkp::{
+     core::{
+         hash::{
+             poseidon2::Poseidon2HashSuite, poseidon_254::Poseidon254HashSuite, sha::Sha256HashSuite,
++            sha_padded::{PaddedSha256HashSuite, SHA256_PADDED},
+         },
+         log2_ceil,
+     },
+@@ -168,6 +169,7 @@ pub(crate) fn recursion_prover(hashfn: &str) -> Result<Box<dyn RecursionProver>>
+         "poseidon2" => Poseidon2HashSuite::new_suite(),
+         "poseidon_254" => Poseidon254HashSuite::new_suite(),
+         "sha-256" => Sha256HashSuite::new_suite(),
++        SHA256_PADDED => PaddedSha256HashSuite::new_suite(),
+         _ => bail!("Unsupported hashfn: {hashfn}"),
+     };
+ 
+diff --git a/risc0/zkp/src/core/hash/mod.rs b/risc0/zkp/src/core/hash/mod.rs
+index c7516545..889f3868 100644
+--- a/risc0/zkp/src/core/hash/mod.rs
++++ b/risc0/zkp/src/core/hash/mod.rs
+@@ -19,6 +19,7 @@ pub mod poseidon2;
+ #[cfg(feature = "prove")]
+ pub mod poseidon_254;
+ pub mod sha;
++pub mod sha_padded;
+ 
+ use alloc::{boxed::Box, rc::Rc, string::String};
+ 
+@@ -105,6 +106,7 @@ impl<F: Field> Clone for HashSuite<F> {
+ pub fn hash_suite_from_name(name: impl AsRef<str>) -> Option<HashSuite<BabyBear>> {
+     match name.as_ref() {
+         "sha-256" => Some(sha::Sha256HashSuite::new_suite()),
++        sha_padded::SHA256_PADDED => Some(sha_padded::PaddedSha256HashSuite::new_suite()),
+         "poseidon2" => Some(poseidon2::Poseidon2HashSuite::new_suite()),
+         "blake2b" => Some(blake2b::Blake2bCpuHashSuite::new_suite()),
+         #[cfg(feature = "prove")]
+diff --git a/risc0/zkp/src/core/hash/sha_padded.rs b/risc0/zkp/src/core/hash/sha_padded.rs
+new file mode 100644
+index 00000000..2444ba6b
+--- /dev/null
++++ b/risc0/zkp/src/core/hash/sha_padded.rs
+@@ -0,0 +1,172 @@
++// Copyright 2026 RISC Zero, Inc.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++//! A hash suite built from padded, standards-compliant SHA-256 of [FIPS 180-4].
++//!
++//! The stock [`sha`](super::sha) suite commits with the bare SHA-256 compression function:
++//! `hash_pair` is `compress(SHA256_INIT, a, b)` and slice hashes are unpadded Merkle–Damgård.
++//! Neither is a hash of any preimage under FIPS 180-4, so a verifier that only has a full
++//! SHA-256 (such as Bitcoin Script's `OP_SHA256`) cannot reproduce those digests.
++//!
++//! This suite hashes exactly the same preimage bytes, in the same order, with the padding and
++//! length trailer added, so every digest it produces is `SHA256(preimage)`.
++//!
++//! [FIPS 180-4]: https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf
++
++use alloc::boxed::Box;
++use core::marker::PhantomData;
++
++use rand_core::{impls, RngCore};
++use risc0_core::field::{Elem, Field};
++
++use super::{
++    sha::{Impl, Sha256},
++    HashSuite, Rng, RngFactory,
++};
++use crate::core::digest::{Digest, DIGEST_BYTES, DIGEST_WORDS};
++
++/// Name under which this suite is registered with [`hash_suite_from_name`](super::hash_suite_from_name).
++pub const SHA256_PADDED: &str = "sha-256-padded";
++
++struct PaddedSha256HashFn;
++
++fn hash_pair_padded(a: &Digest, b: &Digest) -> Box<Digest> {
++    let mut block = [0u8; 2 * DIGEST_BYTES];
++    block[..DIGEST_BYTES].copy_from_slice(a.as_bytes());
++    block[DIGEST_BYTES..].copy_from_slice(b.as_bytes());
++    (*Impl::hash_bytes(&block)).into()
++}
++
++fn hash_slice_padded<T: bytemuck::NoUninit>(slice: &[T]) -> Box<Digest> {
++    let bytes: &[u8] = bytemuck::cast_slice(slice);
++    (*Impl::hash_bytes(bytes)).into()
++}
++
++impl<F: Field> super::HashFn<F> for PaddedSha256HashFn {
++    fn hash_pair(&self, a: &Digest, b: &Digest) -> Box<Digest> {
++        hash_pair_padded(a, b)
++    }
++
++    fn hash_elem_slice(&self, slice: &[F::Elem]) -> Box<Digest> {
++        hash_slice_padded(slice)
++    }
++
++    fn hash_ext_elem_slice(&self, slice: &[F::ExtElem]) -> Box<Digest> {
++        hash_slice_padded(slice)
++    }
++}
++
++/// Fiat-Shamir CRNG driven by padded SHA-256.
++///
++/// Mirrors the stock `ShaRng` with `hash_pair` replaced by `SHA256(pool0 || pool1)`,
++/// and the two seeds are already standard hashes in the stock RNG.
++#[derive(Clone, Debug)]
++pub struct PaddedShaRng {
++    pool0: Box<Digest>,
++    pool1: Box<Digest>,
++    pool_used: usize,
++}
++
++impl Default for PaddedShaRng {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl PaddedShaRng {
++    /// Create a new [PaddedShaRng].
++    pub fn new() -> Self {
++        Self {
++            pool0: (*Impl::hash_bytes(b"Hello")).into(),
++            pool1: (*Impl::hash_bytes(b"World")).into(),
++            pool_used: 0,
++        }
++    }
++
++    /// Mix the pool with a specified [Digest].
++    pub fn inner_mix(&mut self, val: &Digest) {
++        for i in 0..DIGEST_WORDS {
++            self.pool0.as_mut_words()[i] = self.pool0.as_words()[i] ^ val.as_words()[i];
++        }
++        self.step();
++    }
++
++    fn step(&mut self) {
++        self.pool0 = hash_pair_padded(&self.pool0, &self.pool1);
++        self.pool1 = hash_pair_padded(&self.pool0, &self.pool1);
++        self.pool_used = 0;
++    }
++}
++
++impl RngCore for PaddedShaRng {
++    fn next_u32(&mut self) -> u32 {
++        if self.pool_used == DIGEST_WORDS {
++            self.step();
++        }
++        let out = self.pool0.as_words()[self.pool_used];
++        self.pool_used += 1;
++        out
++    }
++
++    fn next_u64(&mut self) -> u64 {
++        ((self.next_u32() as u64) << 32) | (self.next_u32() as u64)
++    }
++
++    fn fill_bytes(&mut self, dest: &mut [u8]) {
++        impls::fill_bytes_via_next(self, dest);
++    }
++}
++
++impl<F: Field> Rng<F> for PaddedShaRng {
++    fn mix(&mut self, val: &Digest) {
++        self.inner_mix(val);
++    }
++
++    fn random_bits(&mut self, bits: usize) -> u32 {
++        ((1 << bits) - 1) & self.next_u32()
++    }
++
++    fn random_elem(&mut self) -> F::Elem {
++        F::Elem::random(self)
++    }
++
++    fn random_ext_elem(&mut self) -> F::ExtElem {
++        F::ExtElem::random(self)
++    }
++}
++
++struct PaddedSha256RngFactory;
++
++impl<F: Field> RngFactory<F> for PaddedSha256RngFactory {
++    fn new_rng(&self) -> Box<dyn Rng<F>> {
++        Box::new(PaddedShaRng::new())
++    }
++}
++
++/// A [HashSuite] using padded, standards-compliant SHA-256.
++pub struct PaddedSha256HashSuite<F: Field> {
++    phantom: PhantomData<F>,
++}
++
++impl<F: Field> PaddedSha256HashSuite<F> {
++    /// Construct a [PaddedSha256HashSuite].
++    pub fn new_suite() -> HashSuite<F> {
++        use alloc::rc::Rc;
++        HashSuite {
++            name: SHA256_PADDED.into(),
++            hashfn: Rc::new(PaddedSha256HashFn {}),
++            rng: Rc::new(PaddedSha256RngFactory {}),
++        }
++    }
++}
+diff --git a/risc0/zkvm/src/host/recursion/prove/zkr.rs b/risc0/zkvm/src/host/recursion/prove/zkr.rs
+index 00a0bc9d..eff5bc63 100644
+--- a/risc0/zkvm/src/host/recursion/prove/zkr.rs
++++ b/risc0/zkvm/src/host/recursion/prove/zkr.rs
+@@ -17,11 +17,27 @@ use risc0_circuit_recursion::{
+     control_id::{BN254_IDENTITY_CONTROL_ID, POSEIDON2_CONTROL_IDS, SHA256_CONTROL_IDS},
+     prove::Program,
+ };
+-use risc0_zkp::{core::digest::Digest, MAX_CYCLES_PO2, MIN_CYCLES_PO2};
++use risc0_zkp::{
++    core::{
++        digest::Digest,
++        hash::{hash_suite_from_name, sha_padded::SHA256_PADDED},
++    },
++    MAX_CYCLES_PO2, MIN_CYCLES_PO2,
++};
+ 
+ use crate::RECURSION_PO2;
+ 
+ fn get_zkr(name: &str, hashfn: &str) -> Result<(Program, Digest)> {
++    // The padded SHA-256 suite has no bootstrapped control ID table, so derive the ID from the
++    // program itself. This is the same computation `cargo xtask bootstrap` runs to fill the tables.
++    if hashfn == SHA256_PADDED {
++        let program = risc0_circuit_recursion::prove::zkr::get_zkr(name, RECURSION_PO2)?;
++        let suite = hash_suite_from_name(hashfn)
++            .ok_or_else(|| anyhow!("unsupported hash function: {hashfn}"))?;
++        let control_id = program.compute_control_id(suite)?;
++        return Ok((program, control_id));
++    }
++
+     let control_ids: &[(&str, Digest)] = match hashfn {
+         "poseidon2" => &POSEIDON2_CONTROL_IDS,
+         "sha-256" => &SHA256_CONTROL_IDS,
+diff --git a/risc0/zkvm/src/host/recursion/tests.rs b/risc0/zkvm/src/host/recursion/tests.rs
+index 51108aab..f403ff99 100644
+--- a/risc0/zkvm/src/host/recursion/tests.rs
++++ b/risc0/zkvm/src/host/recursion/tests.rs
+@@ -577,3 +577,78 @@ fn union() {
+     }
+     let _ = mmr.root().unwrap();
+ }
++
++/// GSR verifier fixture: prove the busy-loop guest, lift and join its segments into a succinct receipt, re-prove
++/// the last layer with the identity program under the `sha-256-padded` suite (so every Merkle and transcript digest
++/// is a plain SHA-256 that Bitcoin Script's `OP_SHA256` can recompute), verify it natively, and write
++/// `receipt.json` and `seal.bin` to `GSR_FIXTURE_DIR`.
++#[test]
++#[ignore]
++fn gsr_fixture() {
++    use risc0_zkp::core::hash::sha_padded::SHA256_PADDED;
++
++    let (journal, segments) = BUSY_LOOP_SEGMENTS.clone();
++    let mut inner = lift(&segments[0]).unwrap();
++    for segment in &segments[1..] {
++        inner = join(&inner, &lift(segment).unwrap()).unwrap();
++    }
++
++    let (_, control_id) = zkr::identity(SHA256_PADDED).unwrap();
++    let opts = ProverOpts::succinct()
++        .with_hashfn(SHA256_PADDED.to_string())
++        .with_control_ids(vec![control_id]);
++    let mut prover = Prover::new_identity(&inner, opts.clone()).unwrap();
++    let seal = prover.run().unwrap().seal;
++    let hashfn = opts.hash_suite().unwrap().hashfn;
++    let control_tree = MerkleGroup::new(opts.control_ids.clone()).unwrap();
++    let params = SuccinctReceiptVerifierParameters {
++        control_root: control_tree.calc_root(hashfn.as_ref()),
++        inner_control_root: Some(ALLOWED_CONTROL_ROOT),
++        proof_system_info: PROOF_SYSTEM_INFO,
++        circuit_info: CircuitImpl::CIRCUIT_INFO,
++    };
++    let receipt = SuccinctReceipt {
++        seal,
++        hashfn: opts.hashfn,
++        control_id,
++        control_inclusion_proof: control_tree.get_proof(&control_id, hashfn.as_ref()).unwrap(),
++        claim: inner.claim.clone(),
++        verifier_parameters: params.digest(),
++    };
++    let ctx = VerifierContext::empty()
++        .with_suites(VerifierContext::default_hash_suites())
++        .with_succinct_verifier_parameters(params.clone());
++    receipt.verify_integrity_with_context(&ctx).unwrap();
++
++    let claim = receipt.claim.as_value().unwrap();
++    let output = claim.output.as_value().unwrap().as_ref().unwrap();
++    let (sys_exit, user_exit) = claim.exit_code.into_pair();
++    let json = serde_json::json!({
++        "hashfn": receipt.hashfn,
++        "control_id": receipt.control_id.to_string(),
++        "control_inclusion_proof": {
++            "index": receipt.control_inclusion_proof.index,
++            "digests": receipt.control_inclusion_proof.digests.iter().map(|d| d.to_string()).collect::<Vec<_>>(),
++        },
++        "control_root": params.control_root.to_string(),
++        "inner_control_root": params.inner_control_root.map(|d| d.to_string()),
++        "proof_system_info": std::str::from_utf8(&params.proof_system_info.0).unwrap(),
++        "circuit_info": std::str::from_utf8(&params.circuit_info.0).unwrap(),
++        "verifier_parameters": receipt.verifier_parameters.to_string(),
++        "claim_digest": receipt.claim.digest().to_string(),
++        "claim": {
++            "input": claim.input.digest().to_string(),
++            "pre": claim.pre.digest().to_string(),
++            "post": claim.post.digest().to_string(),
++            "sys_exit": sys_exit,
++            "user_exit": user_exit,
++            "output": claim.output.digest().to_string(),
++            "journal_digest": output.journal.digest().to_string(),
++            "assumptions_digest": output.assumptions.digest().to_string(),
++        },
++        "journal": hex::encode(&journal.bytes),
++    });
++    let dir = std::path::PathBuf::from(std::env::var("GSR_FIXTURE_DIR").unwrap());
++    std::fs::write(dir.join("seal.bin"), bytemuck::cast_slice::<u32, u8>(&receipt.seal)).unwrap();
++    std::fs::write(dir.join("receipt.json"), serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();
++}
+diff --git a/risc0/zkvm/src/receipt.rs b/risc0/zkvm/src/receipt.rs
+index 55cb42b4..dd233d7b 100644
+--- a/risc0/zkvm/src/receipt.rs
++++ b/risc0/zkvm/src/receipt.rs
+@@ -31,6 +31,7 @@ use risc0_zkp::{
+         digest::Digest,
+         hash::{
+             blake2b::Blake2bCpuHashSuite, poseidon2::Poseidon2HashSuite, sha::Sha256HashSuite,
++            sha_padded::{PaddedSha256HashSuite, SHA256_PADDED},
+             HashSuite,
+         },
+     },
+@@ -935,6 +936,7 @@ impl VerifierContext {
+             ("blake2b".into(), Blake2bCpuHashSuite::new_suite()),
+             ("poseidon2".into(), Poseidon2HashSuite::new_suite()),
+             ("sha-256".into(), Sha256HashSuite::new_suite()),
++            (SHA256_PADDED.into(), PaddedSha256HashSuite::new_suite()),
+         ])
+     }
+ 
