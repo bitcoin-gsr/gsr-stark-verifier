@@ -161,10 +161,18 @@ Core's size check. Its weight, budget and varops match `bitcoin-util evalscript`
 
 ### Regenerating the fixture
 
-The receipt was produced with RISC Zero v3.0.6 and [`prover/risc0-v3.0.6.patch`](prover/risc0-v3.0.6.patch). The
-patch adds the `sha-256-padded` hash suite and an ignored test, `gsr_fixture`, that writes `receipt.json` and
-`seal.bin`. It also adds a `RISC0_SKIP_METAL` switch to skip Metal kernels on hosts without Apple's Metal
-toolchain; local builds here need it. The guest needs the RISC Zero toolchain (`rzup`).
+The pinned receipt was produced by the source repository's patch to RISC Zero v3.0.6.
+[`prover/risc0-v3.0.6.patch`](prover/risc0-v3.0.6.patch) is that patch cut down to what the fixture needs. It adds
+the `sha-256-padded` hash suite and an ignored test, `gsr_fixture`, that proves the busy loop, re-proves it under
+the padded suite, verifies it natively and writes `receipt.json` and `seal.bin`. It also adds a `RISC0_SKIP_METAL`
+switch to skip Metal kernels on hosts without Apple's Metal toolchain; local builds here need it. The guest needs
+the RISC Zero toolchain (`rzup`). The build takes about 12 minutes and the proof about a minute.
+
+A regenerated receipt has the same control ID, control root, inner control root, post state and witness item
+sizes. The guest's image ID (`claim.pre`) depends on how the guest ELF was built, so the claim digest and the seal
+can differ from the pinned ones. The generator reads the statement from `receipt.json`, so the runner and tests
+work on a regenerated fixture unchanged. A receipt regenerated here with toolchain 1.97.0 had a different image ID.
+It passed the reference verifier and the plain script, at the same 390,426 WU.
 
 ```bash
 git clone https://github.com/risc0/risc0 && cd risc0 && git checkout 1cc70cf05033a79ebc90f07c679cb4bd1cd301b9
