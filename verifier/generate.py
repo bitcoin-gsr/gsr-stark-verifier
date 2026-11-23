@@ -160,9 +160,11 @@ class Gen:
         a.roll(v)
         a.raw(assemble(["SIZE", n, *self.verify("size:" + v.tag, "NUMEQUAL")]), 0)
 
-    def range_check(self, a: Asm, v: V, masks: dict) -> None:
-        """Every little-endian u32 word of `v` is < P: add 2^32-P to even (resp. odd) words in isolation and
-        require no carry into the neighbouring word."""
+    def range_check(self, a: Asm, v: V, masks: dict, n: int, mask_bytes: int) -> None:
+        """Every little-endian u32 word of the `n`-byte `v` is < P: add 2^32-P to even (resp. odd) words in
+        isolation and require no carry into the neighbouring word. The masks span `mask_bytes`, which must cover
+        the item and the carry word above it."""
+        assert n + 4 <= mask_bytes, (v.tag, n, mask_bytes)
         a.pick(v)
         a.pick(masks["me"])
         a.op("AND", 2, V())
@@ -361,7 +363,7 @@ class Gen:
         for g in ("accum", "code", "data", "check"):
             row = a.roll(items[g])
             self.size_check(a, row, 4 * self.layout.rows[g])
-            self.range_check(a, row, pv["masks"])
+            self.range_check(a, row, pv["masks"], 4 * self.layout.rows[g], MASK_SHORT)
             path = a.roll(items[g + "_path"])
             self.size_check(a, path, 32 * TRACE_LEVELS)
             self.merkle(a, row, path, TRACE_LEVELS, bits, pv[g + "_top"], toff)
@@ -395,7 +397,7 @@ class Gen:
 
         hints = a.roll(items["hints"])
         self.size_check(a, hints, 16 * (CHECK_COMBO + 1))
-        self.range_check(a, hints, pv["masks"])
+        self.range_check(a, hints, pv["masks"], 16 * (CHECK_COMBO + 1), MASK_SHORT)
         qv = []
         for c in range(CHECK_COMBO + 1):
             a.pick(hints)
@@ -430,7 +432,7 @@ class Gen:
         for r in range(FRI_ROUNDS):
             row = a.roll(items[f"fri{r}"])
             self.size_check(a, row, 256)
-            self.range_check(a, row, pv["masks"])
+            self.range_check(a, row, pv["masks"], 256, MASK_SHORT)
             path = a.roll(items[f"fri{r}_path"])
             self.size_check(a, path, 32 * FRI_LEVELS[r])
             self.merkle(a, row, path, FRI_LEVELS[r], bits, pv[f"fri_top{r}"], fri_toff[r])
@@ -523,7 +525,7 @@ class Gen:
         # output globals and po2
         out = m.roll(s_items["out"])
         self.size_check(m, out, 4 * OUT_WORDS)
-        self.range_check(m, out, masks)
+        self.range_check(m, out, masks, 4 * OUT_WORDS, MASK_LONG)
         commit_bytes(out)
         m.pick(out)
         m.substr(4 * (OUT_WORDS - 1), 4, V())
@@ -585,7 +587,7 @@ class Gen:
 
         coeff = m.roll(s_items["coeff"])
         self.size_check(m, coeff, 4 * self.layout.coeff_words)
-        self.range_check(m, coeff, masks)
+        self.range_check(m, coeff, masks, 4 * self.layout.coeff_words, MASK_LONG)
         commit_bytes(coeff)
         n_coeff = self.layout.coeff_words // 4
         raw = []
@@ -711,7 +713,7 @@ class Gen:
             rmix.append(rng.ext())
         final = m.roll(s_items["final"])
         self.size_check(m, final, 16 * FINAL_DEGREE)
-        self.range_check(m, final, masks)
+        self.range_check(m, final, masks, 16 * FINAL_DEGREE, MASK_LONG)
         commit_bytes(final)
         final_c = [self.column(m, final, 64, k) for k in range(FINAL_DEGREE)]
         m.drop(final)
@@ -731,15 +733,8 @@ class Gen:
         keep += [tops[k] for k in ("code", "data", "accum", "check")] + [tops[f"fri_top{r}"] for r in range(3)]
         keep += mixpow[1:] + cu_flat + [v for d in dcoef for v in d] + rmix + final_c + [blob]
         assert all(isinstance(v, V) for v in keep)
-        for v in reversed(keep):
-            m.pick(v)
-            m.op("TOALTSTACK", 1)
-        region = len(m.st) - len(base)
-        m.s.drop_n(region)
-        m.st = list(base)
         for v in keep:
-            m.s.op("FROMALTSTACK")
-            m.st.append(v)
+            m.access(v)  # the queries read it, so no earlier read may consume it
         persist = list(m.st[len(base):])
         m.active = False
 

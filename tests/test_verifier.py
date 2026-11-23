@@ -79,19 +79,25 @@ def flip_word(b: bytes, i: int = 0) -> bytes:
     return struct.pack(f"<{len(w)}I", *w)
 
 
-def plus_p(b: bytes) -> bytes:
-    """Word 0 re-encoded as itself + P (every canonical word stays below 2^32 that way)."""
+def plus_p(b: bytes, i: int) -> bytes:
+    """Word i re-encoded as itself + P (every canonical word stays below 2^32 that way)."""
     w = words(b)
-    w[0] += P
+    w[i] += P
     return struct.pack(f"<{len(w)}I", *w)
 
 
-def shifted(b: bytes) -> bytes:
-    """An FRI row with 1 added to lane 0 of all 16 elements: every evaluation moves by the same constant, so the
-    row's own Merkle leaf and the next round's goal change."""
+def plus_one(b: bytes, first: int, count: int = 1) -> bytes:
+    """Words first..first+count-1 plus one, mod P. On an FRI row (word 16 * lane + i is element i's lane) with
+    count 16, every evaluation moves by the same unit in one lane, so the next round's goal moves by that unit."""
     w = words(b)
-    w[:16] = [(x + 1) % P for x in w[:16]]
+    w[first:first + count] = [(x + 1) % P for x in w[first:first + count]]
     return struct.pack(f"<{len(w)}I", *w)
+
+
+def last_changed(hex_digest: str, n_bytes: int) -> str:
+    """The digest with its last `n_bytes` bytes changed."""
+    return hex_digest[:-2 * n_bytes] + "".join(f"{int(hex_digest[k:k + 2], 16) ^ 1:02x}"
+                                               for k in range(len(hex_digest) - 2 * n_bytes, len(hex_digest), 2))
 
 
 def with_proof(**changes) -> dict:
@@ -108,8 +114,10 @@ OTHER_DIGEST = ["11" * 32] + RECEIPT["control_inclusion_proof"]["digests"][1:]
 # query position, so the first Merkle check (query 0's accum row) is what rejects them.
 SEAL_CASES = {
     "po2": (flip(32), "po2"),
-    "inner control root in the output globals": (flip(2), "outputs"),
-    "claim digest in the output globals": (flip(g.CLAIM_OUT + 3), "outputs"),
+    "first inner control root word in the output globals": (flip(0), "outputs"),
+    "last inner control root word in the output globals": (flip(14), "outputs"),
+    "first claim digest half in the output globals": (flip(g.CLAIM_OUT), "outputs"),
+    "last claim digest half in the output globals": (flip(g.CLAIM_OUT + 15), "outputs"),
     "code commitment": (flip(W_CODE_TOP + 3), "code root"),
     "out-of-domain coefficients": (flip(W_COEFF + 100), "constraint"),
     "FRI commitment": (flip(W_FRI_TOP + 7), "merkle:accum"),
@@ -121,7 +129,10 @@ SEAL_CASES = {
 # the honest witness; the reference verifier is given the changed receipt.
 STATEMENT_CASES = {
     "claim digest": ({"claim_digest": "44" * 32}, "outputs"),
+    "last byte of the claim digest": ({"claim_digest": last_changed(RECEIPT["claim_digest"], 1)}, "outputs"),
     "inner control root": ({"inner_control_root": "11" * 32}, "outputs"),
+    "last word of the inner control root": (
+        {"inner_control_root": last_changed(RECEIPT["inner_control_root"], 4)}, "outputs"),
     "control root": ({"control_root": "22" * 32}, "control path"),
 }
 # A changed control-ID inclusion proof in the receipt: (receipt, label). Both verifiers get the changed receipt.
@@ -135,14 +146,16 @@ WITNESS_CASES = {
        for n in g.SETUP_ITEMS + g.QUERY_ITEMS},
     "control index 256": (changed("ctrl_index", lambda b: b"\x00\x01"), "size:ctrl_index"),
     "truncated out": (changed("out", lambda b: b[:-4]), "size:out"),
-    **{f"non-canonical word in {n}": (changed(n, plus_p), f"range:{n}") for n in RANGE_ITEMS},
+    **{f"non-canonical {where} word in {n}": (changed(n, lambda b, i=i: plus_p(b, i)), f"range:{n}")
+       for n in RANGE_ITEMS for where, i in (("first", 0), ("second", 1), ("last", -1))},
     **{f"{n} row": (changed(n, flip_word), f"merkle:{n}") for n in MERKLE_ROWS},
     **{f"DEEP hint {c}": (changed("hints", lambda b, c=c: flip_word(b, 4 * c)), f"deep:{c}")
        for c in range(g.CHECK_COMBO + 1)},
-    "DEEP hint 0, against the FRI layer check": (changed("hints", flip_word), "fri:0"),
-    "fri0 row shifted": (changed("fri0", shifted), "fri:1"),
-    "fri1 row shifted": (changed("fri1", shifted), "fri:2"),
-    "fri2 row shifted": (changed("fri2", shifted), "final"),
+    # One lane at a time, so a comparison that skipped a lane would be caught.
+    **{f"DEEP hint 0 plus one in lane {k}": (changed("hints", lambda b, k=k: plus_one(b, k)), "fri:0")
+       for k in range(4)},
+    **{f"fri{r} row shifted in lane {k}": (changed(f"fri{r}", lambda b, k=k: plus_one(b, 16 * k, 16)), label)
+       for r, label in enumerate(["fri:1", "fri:2", "final"]) for k in range(4)},
 }
 # No case targets z4 (z^4 outside the base field): no change to the proof moves the out-of-domain point there.
 UNTARGETED = {"z4"}

@@ -3,7 +3,7 @@
 This repository verifies one RISC Zero STARK proof inside one Bitcoin transaction. The proof is a RISC Zero v3.0.6
 succinct receipt. The verifier is a Tapleaf 0xC2 script, which runs under the Great Script Restoration (GSR)
 proposals: the BIP 440 varops budget, the opcodes BIP 441 restores, and the reusable-macros draft. The spend weighs
-**309,185 WU**, uses **1,605,880,369 varops** of its 3,091,350,000 budget, is accepted under standard policy and is
+**303,107 WU**, uses **1,612,727,419 varops** of its 3,030,570,000 budget, is accepted under standard policy and is
 mined on regtest.
 
 > **Warning: research code. Do not use it in production.**
@@ -26,14 +26,14 @@ The complete transaction (one input, one output) was metered by Core's interpret
 
 | | plain | `gsr compress` (default) |
 |---|---:|---:|
-| Script | 140,384 B | 79,358 B |
+| Script | 133,075 B | 73,280 B |
 | Witness | 762 items, 227,725 B | same |
-| Transaction weight | 370,211 WU | **309,185 WU** |
-| Varops used / budget | 1,558,467,169 / 3,701,610,000 (42%) | **1,605,880,369** / 3,091,350,000 (52%) |
-| Unrolled script (limit 4,000,000 B) | 3,440,139 B | 3,440,139 B |
-| Macro references visited | 19,342 | 126,162 |
+| Transaction weight | 362,902 WU | **303,107 WU** |
+| Varops used / budget | 1,556,777,119 / 3,628,520,000 (43%) | **1,612,727,419** / 3,030,570,000 (53%) |
+| Unrolled script (limit 4,000,000 B) | 3,427,757 B | 3,427,757 B |
+| Macro references visited | 19,342 | 156,902 |
 | Peak stack + altstack entries (limit 32,768) | 2,645 | 2,645 |
-| Peak stack + altstack bytes | 392,859 | 392,859 |
+| Peak stack + altstack bytes | 392,899 | 392,899 |
 | Largest element | 16,384 B | 16,384 B |
 | SHA-256 calls | 4,712 | 4,712 |
 
@@ -88,9 +88,9 @@ gives the whole verifier:
 1. **Setup** (`Gen.generate`). It replays the transcript: it absorbs the output globals and the four trace
    commitments, then draws the mix values, `poly_mix` and the out-of-domain point `z`. It checks the control-ID
    path and evaluates the constraint program. It then precomputes everything the queries share: powers of the FRI
-   mix, combined coefficients, DEEP denominators, FRI round mixes and the final polynomial. It moves these values
-   through the altstack into one fixed block.
-2. **Queries** (`Gen.query_body`). The 10,493-byte query body is declared once as a macro. It is called 50 times,
+   mix, combined coefficients, DEEP denominators, FRI round mixes and the final polynomial. The queries read
+   these values where setup left them, so every query sees the same fixed block.
+2. **Queries** (`Gen.query_body`). The 10,406-byte query body is declared once as a macro. It is called 50 times,
    once per query position taken from the transcript. Each call consumes its 15 witness items.
 3. **Field arithmetic** ([`verifier/field.py`](verifier/field.py), [`verifier/packed.py`](verifier/packed.py)).
    A BabyBear⁴ element is one integer with four 96-bit lanes, so an extension multiplication is one `OP_MUL`
@@ -109,8 +109,9 @@ FRI round, as in `merkle:data` or `fri:2`. There are 61 labels. Tests can disabl
 rejects a bad witness; the verifier disables none.
 
 The generator makes two passes. The first counts how often each value is read. The second turns each value's last
-read into a `ROLL` and pushes recurring large constants only once. Without these two passes, the plain script
-would be 315,975 B and weigh 545,802 WU.
+read into a `ROLL` and pushes recurring large constants only once, each built from its nonzero bytes with
+`LSHIFT` and `ADD` where that is shorter. Without these two passes, the plain script would be 314,573 B and weigh
+544,400 WU.
 
 [`verifier/reference.py`](verifier/reference.py) is a pure-Python port of RISC Zero's verifier. It is the
 specification the generator follows, and it computes the DEEP hints. The script is stricter in three places: it
@@ -122,7 +123,7 @@ point whose fourth power is outside the base field (the chance that an honest pr
 The verifier needs one feature beyond BIP 440 and BIP 441: **reusable macros** (`OP_MACRO` 0xd0 declarations and
 `OP_CALLMACRO` 0xd1 references, from the GSR reusable-macros draft). The plain script declares 9 macros: the query
 body, and routines for extension multiplication, canonical form, Barrett reduction, subtraction, moving four
-words into lanes (three strides) and splitting packed tap values. Unrolled, the script is 3.44 MB, 24 times the
+words into lanes (three strides) and splitting packed tap values. Unrolled, the script is 3.43 MB, 26 times the
 plain script, so it cannot fit in a standard transaction without macros. The script uses none of the other
 opcodes on the `gsr` branch: no `OP_TX`, `OP_CHECKSIGFROMSTACK`, `OP_TWEAKADD` or `OP_BYTEREV`.
 
@@ -156,24 +157,27 @@ to only meter. The report goes to `build/report.json`.
 python3 -m unittest discover -s tests -v
 ```
 
-The tests take under a minute. The valid receipt must pass under `bitcoin-util evalscript` with its exact
+The tests take about a minute. The valid receipt must pass under `bitcoin-util evalscript` with its exact
 budget, and fail with a budget one varop below what it uses. Each tampered case names the check label it targets
 and must be rejected twice: by the verifier, and by the verifier with every other check disabled, where a `VERIFY`
 must fail. Every label but `z4` is targeted, so each check rejects something on its own:
 
 - every witness item padded with a zero byte (`size:<item>`, 27 checks), plus control index 256 and a truncated
   `out`;
-- a non-canonical word, `x + P`, in each item that holds field elements (`range:<item>`, 11);
+- a non-canonical word, `x + P`, as the first, second and last word of each item that holds field elements
+  (`range:<item>`, 11);
 - a flipped word in each of query 0's four trace rows and three FRI rows (`merkle:<row>`, 7), plus seal changes to
   query 0's accum Merkle path and the last query's FRI path;
-- a flipped word in each of query 0's six DEEP hints (`deep:<combination>`); the first one also against the FRI
-  layer check alone (`fri:0`);
-- query 0's FRI rows of rounds 0, 1 and 2 shifted by a constant, which moves the next round's goal (`fri:1`,
-  `fri:2`) and the final-polynomial value (`final`);
-- seal changes to `po2` (`po2`), to a word of the inner control root and of the claim digest in the output globals
-  (`outputs`), to the code commitment (`code root`) and to the out-of-domain coefficients (`constraint`); an FRI
-  commitment and the final polynomial move every query position, so query 0's accum Merkle check rejects them;
-- another statement: the claim digest and the inner control root (`outputs`), the control root (`control path`);
+- a flipped word in each of query 0's six DEEP hints (`deep:<combination>`); the first hint plus one in each
+  lane, against the FRI layer check alone (`fri:0`);
+- query 0's FRI rows of rounds 0, 1 and 2 shifted by a constant in each lane, which moves the folded value that
+  the next round (`fri:1`, `fri:2`) or the final polynomial (`final`) is compared with;
+- seal changes to `po2` (`po2`), to the first and last words of the inner control root and of the claim digest in
+  the output globals (`outputs`), to the code commitment (`code root`) and to the out-of-domain coefficients
+  (`constraint`); an FRI commitment and the final polynomial move every query position, so query 0's accum Merkle
+  check rejects them;
+- another statement: the claim digest, its last byte, the inner control root and its last word (`outputs`); the
+  control root (`control path`);
 - the control-ID inclusion proof: a path digest and the index (`control path`).
 
 The reference verifier must reject every seal, statement and inclusion-proof case. Each single-check script must
@@ -232,8 +236,8 @@ reports/    measured runs: plain.json, compress.json
 ## Changes to the generator
 
 The source repository's script and this one differ as follows. Together the changes take the plain script from
-160,600 B to 140,384 B, the compressed one from 91,550 B to 79,358 B, the default spend from 321,376 WU to
-309,185 WU, and its varops from 1,829,034,486 to 1,605,880,369.
+160,600 B to 133,075 B, the compressed one from 91,550 B to 73,280 B, the default spend from 321,376 WU to
+303,107 WU, and its varops from 1,829,034,486 to 1,612,727,419.
 
 - **Fixed: a malleable control index.** The index item had no size check, and Script arithmetic accepts
   zero-padded numbers, so anyone relaying the spend could pad it: same txid, new wtxid, more weight. The index is
@@ -247,6 +251,10 @@ The source repository's script and this one differ as follows. Together the chan
 - **Smaller pieces.** A subtraction macro for the common reduced case, an extension multiplication without two
   `SWAP`s, `LEFT` and `RIGHT` where a substring starts or ends at the edge, and a direct push of the byte `0x81`
   (`OP_1NEGATE` is `OP_SUCCESS` in leaf 0xC2, and the node accepts the direct push).
+- **Constants built from their nonzero bytes.** The pooled constants are pushed once; most are lane-packed and
+  mostly zero bytes, so `LSHIFT` and `ADD` build them in fewer bytes.
+- **Operand order.** Additions and multiplications fetch the operand nearer the top first.
+- **No altstack copy.** The queries read setup's values in place instead of a compacted copy.
 - **Labelled checks**, so tests can show which check rejects each case.
 
 ## What was cut from the source repository, and why
@@ -300,8 +308,8 @@ Independent correctness and minimalism reviews proposed these; they were left ou
   checks it.
 - **Pinning the reference verifier's rejections to a check.** Its errors are coarse (`InvalidProof` covers most
   checks), so the tests compare only its verdicts.
-- **Tests that change one lane of a compared value.** They would catch a comparison weakened to look at part of a
-  packed value, but need intermediate values the reference does not expose. Each field comparison is one
+- **One-lane tests for the DEEP and constraint checks.** The FRI and final checks have them; for these two, a
+  change in one lane of the compared value needs intermediate values the reference does not expose. Each is one
   `NUMEQUALVERIFY` on a whole packed value.
 - **Moving the history sections (changes, cuts, these suggestions) out of the README.** They answer what readers
   coming from the source repository ask first.

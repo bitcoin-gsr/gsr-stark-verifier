@@ -6,7 +6,7 @@
 
 OPS = {
     "IF": 0x63, "ENDIF": 0x68, "VERIFY": 0x69,
-    "TOALTSTACK": 0x6B, "FROMALTSTACK": 0x6C, "2DROP": 0x6D, "DROP": 0x75, "DUP": 0x76,
+    "2DROP": 0x6D, "DROP": 0x75, "DUP": 0x76,
     "OVER": 0x78, "PICK": 0x79, "ROLL": 0x7A, "ROT": 0x7B, "SWAP": 0x7C, "CAT": 0x7E, "SUBSTR": 0x7F,
     "LEFT": 0x80, "RIGHT": 0x81, "SIZE": 0x82, "AND": 0x84, "OR": 0x85, "XOR": 0x86, "EQUAL": 0x87,
     "EQUALVERIFY": 0x88, "2DIV": 0x8E, "ADD": 0x93, "SUB": 0x94, "MUL": 0x95, "MOD": 0x97, "LSHIFT": 0x98,
@@ -93,6 +93,27 @@ class Script:
     def extend(self, other: "Script") -> "Script":
         self.code += other.code
         return self
+
+
+def sparse_int(n: int) -> Script:
+    """Script that leaves n on the stack, built from n's nonzero byte runs (a run continues across fewer than six
+    zero bytes) with LSHIFT and ADD when that is shorter than pushing n."""
+    b = num(n)
+    runs: list[list[int]] = []
+    for i, x in enumerate(b):
+        if x and runs and i - runs[-1][1] < 6:
+            runs[-1][1] = i + 1
+        elif x:
+            runs.append([i, i + 1])
+    s = Script()
+    top = len(runs) - 1
+    s.int(int.from_bytes(b[runs[top][0]:runs[top][1]], "little"))
+    for k in range(top - 1, -1, -1):
+        s.int(8 * (runs[k + 1][0] - runs[k][0])).op("LSHIFT")
+        s.int(int.from_bytes(b[runs[k][0]:runs[k][1]], "little")).op("ADD")
+    if runs[0][0]:
+        s.int(8 * runs[0][0]).op("LSHIFT")
+    return s if len(s.code) < len(Script().int(n).code) else Script().int(n)
 
 
 def assemble(ops: list) -> Script:

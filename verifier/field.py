@@ -1,7 +1,7 @@
 """Emit packed BabyBear arithmetic onto an `Asm`, tracking lane bounds and inserting reductions only when needed."""
 import packed as pk
 from babybear import P
-from script import Asm, V, num as num_bytes
+from script import Asm, V, num as num_bytes, sparse_int
 
 FN_MUL, FN_CANON, FN_SPREAD, FN_BARRETT, FN_SUB = 0, 1, 2, 3, 4  # macro indexes, in declaration order
 ADD_LIMIT = 1 << 76
@@ -38,7 +38,8 @@ class Field:
         self.pool: dict[int, V] = {}
         serial = V.serial
         for i, value in enumerate(pool or []):
-            v = a.push(value, V("pool", 1))
+            v = V("pool", 1)
+            a.raw(sparse_int(value), 0, v)  # pushed once, so built from its nonzero bytes where that is shorter
             v.sid = -1 - i
             self.pool[value] = v
         V.serial = serial
@@ -104,7 +105,14 @@ class Field:
             self.reduce_top()
         return self.a.top()
 
+    def nearer_first(self, x, y, cx: bool, cy: bool) -> tuple:
+        """Operands of a commutative operation, the one nearer the top first."""
+        if isinstance(x, V) and isinstance(y, V) and x is not y and self.a.depth(y) < self.a.depth(x):
+            return y, x, cy, cx
+        return x, y, cx, cy
+
     def add(self, x, y, cx: bool = False, cy: bool = False) -> V:
+        x, y, cx, cy = self.nearer_first(x, y, cx, cy)
         a = self.operand(x, cx, ADD_LIMIT)
         b = self.operand(y, cy, ADD_LIMIT)
         return self.a.op("ADD", 2, V("+", a.bound + b.bound, a.ext or b.ext)).top()
@@ -132,10 +140,10 @@ class Field:
         k = P << max(0, (-(-yb // P) - 1).bit_length())
         kl = [k] * 4 if y.ext else [k, 0, 0, 0]
         if isinstance(x, V) and y.ext and k == pk.REDUCED:
-            a = self.operand(x, cx, ADD_LIMIT)
             b = self.operand(y, cy, ADD_LIMIT)
+            a = self.operand(x, cx, ADD_LIMIT)
             assert b.bound <= k
-            return self.fn(FN_SUB, ["SWAP", pk.pack(kl), "ADD", "SWAP", "SUB"], 2, V("-", a.bound + k, True))
+            return self.fn(FN_SUB, [pk.pack(kl), "ADD", "SWAP", "SUB"], 2, V("-", a.bound + k, True))
         if isinstance(x, V):
             a = self.operand(x, cx, ADD_LIMIT)
             self.pooled(pk.pack(kl), V("k"))
@@ -149,6 +157,7 @@ class Field:
         return self.a.op("SUB", 2, V("-", a.bound, a.ext or b.ext)).top()
 
     def mul(self, x, y, cx: bool = False, cy: bool = False) -> V:
+        x, y, cx, cy = self.nearer_first(x, y, cx, cy)
         if is_ext(x) and is_ext(y):
             self.operand(x, cx, pk.MUL_IN_BOUND)
             self.operand(y, cy, pk.MUL_IN_BOUND)
