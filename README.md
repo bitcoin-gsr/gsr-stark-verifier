@@ -3,7 +3,7 @@
 This repository verifies one RISC Zero STARK proof inside one Bitcoin transaction. The proof is a RISC Zero v3.0.6
 succinct receipt. The verifier is a Tapleaf 0xC2 script, which runs under the Great Script Restoration (GSR)
 proposals: the BIP 440 varops budget, the opcodes BIP 441 restores, and the reusable-macros draft. The spend weighs
-**312,419 WU**, uses **1,810,383,420 varops** of its 3,123,690,000 budget, is accepted under standard policy and is
+**309,185 WU**, uses **1,605,880,369 varops** of its 3,091,350,000 budget, is accepted under standard policy and is
 mined on regtest.
 
 > **Warning: research code. Do not use it in production.**
@@ -26,12 +26,12 @@ The complete transaction (one input, one output) was metered by Core's interpret
 
 | | plain | `gsr compress` (default) |
 |---|---:|---:|
-| Script | 144,133 B | 82,592 B |
+| Script | 140,384 B | 79,358 B |
 | Witness | 762 items, 227,725 B | same |
-| Transaction weight | 373,960 WU | **312,419 WU** |
-| Varops used / budget | 1,758,078,720 / 3,739,100,000 (47%) | **1,810,383,420** / 3,123,690,000 (58%) |
-| Unrolled script (limit 4,000,000 B) | 3,383,504 B | 3,383,504 B |
-| Macro references visited | 16,878 | 139,473 |
+| Transaction weight | 370,211 WU | **309,185 WU** |
+| Varops used / budget | 1,558,467,169 / 3,701,610,000 (42%) | **1,605,880,369** / 3,091,350,000 (52%) |
+| Unrolled script (limit 4,000,000 B) | 3,440,139 B | 3,440,139 B |
+| Macro references visited | 19,342 | 126,162 |
 | Peak stack + altstack entries (limit 32,768) | 2,645 | 2,645 |
 | Peak stack + altstack bytes | 392,859 | 392,859 |
 | Largest element | 16,384 B | 16,384 B |
@@ -90,41 +90,44 @@ gives the whole verifier:
    path and evaluates the constraint program. It then precomputes everything the queries share: powers of the FRI
    mix, combined coefficients, DEEP denominators, FRI round mixes and the final polynomial. It moves these values
    through the altstack into one fixed block.
-2. **Queries** (`Gen.query_body`). The 11,398-byte query body is declared once as a macro. It is called 50 times,
+2. **Queries** (`Gen.query_body`). The 10,493-byte query body is declared once as a macro. It is called 50 times,
    once per query position taken from the transcript. Each call consumes its 15 witness items.
 3. **Field arithmetic** ([`verifier/field.py`](verifier/field.py), [`verifier/packed.py`](verifier/packed.py)).
    A BabyBear⁴ element is one integer with four 96-bit lanes, so an extension multiplication is one `OP_MUL`
    followed by a lane-wise reduction. The generator tracks an upper bound for every value. It inserts a reduction
-   only where a bound would overflow, and it fails if any reduction would run outside its proven range. The same
-   packing evaluates all taps of a register at once: each coefficient is multiplied by one constant that holds
-   the register's back-step powers in 384-bit blocks, and the blocks of the sum are split off.
+   only where a bound would overflow, and it fails if any reduction would run outside its proven range. Words are
+   moved into lanes with `SUBSTR` and `CAT`. The same packing evaluates all taps of a register at once: each
+   coefficient is multiplied by one constant that holds the register's back-step powers in 384-bit blocks, and the
+   blocks of the sum are split off.
 4. **No inversions.** For each query and tap combination, the prover supplies the DEEP quotient `q`. The script
    checks `q · D(x) = tot(x) − U(x)` and range-checks `q`. A wrong hint fails, so the hints need no trust.
 
-Every check ends in one `VERIFY` (fused into `NUMEQUALVERIFY` or `EQUALVERIFY` where Script has one), and each
-has a name in `generate.CHECKS`: `size`, `range`, `po2`, `outputs`,
-`code root`, `control path`, `constraint`, `z4`, `merkle`, `deep`, `fri` and `final`. Tests can disable named
-checks to show which one rejects a bad witness; the verifier disables none.
+Every check ends in one `VERIFY` (fused into `NUMEQUALVERIFY` or `EQUALVERIFY` where Script has one) and has a
+label: its kind from `generate.CHECKS` (`size`, `range`, `po2`, `outputs`, `code root`, `control path`,
+`constraint`, `z4`, `merkle`, `deep`, `fri`, `final`), followed for repeated kinds by the item, tap combination or
+FRI round, as in `merkle:data` or `fri:2`. There are 61 labels. Tests can disable labelled checks to show which one
+rejects a bad witness; the verifier disables none.
 
 The generator makes two passes. The first counts how often each value is read. The second turns each value's last
 read into a `ROLL` and pushes recurring large constants only once. Without these two passes, the plain script
-would be 319,733 B and weigh 549,560 WU.
+would be 315,975 B and weigh 545,802 WU.
 
 [`verifier/reference.py`](verifier/reference.py) is a pure-Python port of RISC Zero's verifier. It is the
-specification the generator follows, and it computes the DEEP hints. The script is stricter in two places: it
-accepts only `po2` 18, and only a one-byte control index with exactly eight path digests.
+specification the generator follows, and it computes the DEEP hints. The script is stricter in three places: it
+accepts only `po2` 18, only a one-byte control index with exactly eight path digests, and only an out-of-domain
+point whose fourth power is outside the base field (the chance that an honest proof fails this is negligible).
 
 ### Opcodes beyond BIP 440/441
 
 The verifier needs one feature beyond BIP 440 and BIP 441: **reusable macros** (`OP_MACRO` 0xd0 declarations and
-`OP_CALLMACRO` 0xd1 references, from the GSR reusable-macros draft). The plain script declares 7 macros: the query
-body, and field routines for extension multiplication, canonical form, lane spreading, Barrett reduction,
-subtraction and splitting packed tap values. Unrolled, the script is 3.38 MB, 23 times the plain script, so it
-cannot fit in a standard transaction without macros. The script uses none of the other opcodes on the `gsr`
-branch: no `OP_TX`, `OP_CHECKSIGFROMSTACK`, `OP_TWEAKADD` or `OP_BYTEREV`.
+`OP_CALLMACRO` 0xd1 references, from the GSR reusable-macros draft). The plain script declares 9 macros: the query
+body, and routines for extension multiplication, canonical form, Barrett reduction, subtraction, moving four
+words into lanes (three strides) and splitting packed tap values. Unrolled, the script is 3.44 MB, 24 times the
+plain script, so it cannot fit in a standard transaction without macros. The script uses none of the other
+opcodes on the `gsr` branch: no `OP_TX`, `OP_CHECKSIGFROMSTACK`, `OP_TWEAKADD` or `OP_BYTEREV`.
 
-The executed opcodes are `CAT`, `SUBSTR`, `LEFT`, `AND`, `OR`, `XOR`, `MUL`, `MOD`, `LSHIFT`, `RSHIFT` and `2DIV`,
-which BIP 441 restores, plus `ADD`, `SUB`, `SHA256`, `SIZE`, `NUMEQUALVERIFY`, `EQUALVERIFY`, `VERIFY`,
+The executed opcodes are `CAT`, `SUBSTR`, `LEFT`, `RIGHT`, `AND`, `OR`, `XOR`, `MUL`, `MOD`, `LSHIFT`, `RSHIFT` and
+`2DIV`, which BIP 441 restores, plus `ADD`, `SUB`, `SHA256`, `SIZE`, `NUMEQUALVERIFY`, `EQUALVERIFY`, `VERIFY`,
 `IF`/`ENDIF` and the stack ops.
 
 ## Reproduce
@@ -153,25 +156,31 @@ to only meter. The report goes to `build/report.json`.
 python3 -m unittest discover -s tests -v
 ```
 
-The tests take about half a minute. The valid receipt must pass under `bitcoin-util evalscript` with its exact
-budget, and fail with a budget one varop below what it uses. Each tampered case names the check it targets and must
-be rejected twice: by the verifier, and by the verifier with every other check disabled, where a `VERIFY` must
-fail. So each check rejects its cases on its own:
+The tests take under a minute. The valid receipt must pass under `bitcoin-util evalscript` with its exact
+budget, and fail with a budget one varop below what it uses. Each tampered case names the check label it targets
+and must be rejected twice: by the verifier, and by the verifier with every other check disabled, where a `VERIFY`
+must fail. Every label but `z4` is targeted, so each check rejects something on its own:
 
-- seal changes: `po2` (`po2`); a word of the inner control root and of the claim digest in the output globals
-  (`outputs`); the code commitment (`code root`); the out-of-domain coefficients (`constraint`); an FRI commitment,
-  a trace row, a Merkle path and an FRI path (`merkle`); the final polynomial (`final`); a non-canonical field
-  encoding (`range`);
+- every witness item padded with a zero byte (`size:<item>`, 27 checks), plus control index 256 and a truncated
+  `out`;
+- a non-canonical word, `x + P`, in each item that holds field elements (`range:<item>`, 11);
+- a flipped word in each of query 0's four trace rows and three FRI rows (`merkle:<row>`, 7), plus seal changes to
+  query 0's accum Merkle path and the last query's FRI path;
+- a flipped word in each of query 0's six DEEP hints (`deep:<combination>`); the first one also against the FRI
+  layer check alone (`fri:0`);
+- query 0's FRI rows of rounds 0, 1 and 2 shifted by a constant, which moves the next round's goal (`fri:1`,
+  `fri:2`) and the final-polynomial value (`final`);
+- seal changes to `po2` (`po2`), to a word of the inner control root and of the claim digest in the output globals
+  (`outputs`), to the code commitment (`code root`) and to the out-of-domain coefficients (`constraint`); an FRI
+  commitment and the final polynomial move every query position, so query 0's accum Merkle check rejects them;
 - another statement: the claim digest and the inner control root (`outputs`), the control root (`control path`);
-- the control-ID inclusion proof: a path digest and the index (`control path`); index 256 and a zero-padded index
-  (`size`);
-- a flipped DEEP hint (`deep`, and on its own the FRI layer check, `fri`); a truncated item (`size`).
+- the control-ID inclusion proof: a path digest and the index (`control path`).
 
-The reference verifier must reject every seal, statement and inclusion-proof case. A missing item must fail on an
-empty stack and an extra item on the final one-item rule. No case targets `z4` (z⁴ must not lie in the base field):
-no change to the proof moves the out-of-domain point there. Cases for the pinned statement run against the plain
-script and, after `tools/run.py`, against the compressed one; the other-statement cases and the single-check
-scripts are plain only.
+The reference verifier must reject every seal, statement and inclusion-proof case. Each single-check script must
+accept the valid witness. A missing item must fail on an empty stack and an extra item on the final one-item rule.
+No case targets `z4`: no change to the proof moves the out-of-domain point into the base field. Cases for the pinned
+statement run against the plain script and, after `tools/run.py`, against the compressed one; the other-statement
+cases and the single-check scripts are plain only.
 
 The meter ([`tools/meter.cpp`](tools/meter.cpp)) exists only because Core does not report stack peaks. It compiles
 the node's own `interpreter.cpp` with two observational hooks: one counts `OP_SHA256`, one records peaks before
@@ -223,20 +232,22 @@ reports/    measured runs: plain.json, compress.json
 ## Changes to the generator
 
 The source repository's script and this one differ as follows. Together the changes take the plain script from
-160,600 B to 144,133 B, the compressed one from 91,550 B to 82,592 B, and the default spend from 321,376 WU to
-312,419 WU.
+160,600 B to 140,384 B, the compressed one from 91,550 B to 79,358 B, the default spend from 321,376 WU to
+309,185 WU, and its varops from 1,829,034,486 to 1,605,880,369.
 
 - **Fixed: a malleable control index.** The index item had no size check, and Script arithmetic accepts
   zero-padded numbers, so anyone relaying the spend could pad it: same txid, new wtxid, more weight. The index is
   now exactly one byte, which also bounds it below 256.
 - **Packed tap evaluation**, as described above, instead of one multiply-and-add per tap and coefficient.
-- **One Barrett width** (inputs below 2^78) instead of eleven; every width cost the same varops.
+- **Words into lanes with `SUBSTR` and `CAT`** in one macro per stride, instead of a mask and a wide
+  multiplication; this alone saves about a tenth of the varops.
+- **One Barrett width** (inputs below 2^78) instead of ten; the per-call varops barely differed.
 - **Fused opcodes.** `NUMEQUALVERIFY` and `EQUALVERIFY` replace `NUMEQUAL VERIFY` and `EQUAL VERIFY`, and size
   checks no longer copy the item.
-- **Smaller pieces.** A subtraction macro for the common reduced case, a lane-spreading macro that takes its
-  offset, and a direct push of the byte `0x81` (`OP_1NEGATE` is `OP_SUCCESS` in leaf 0xC2, and the node accepts
-  the direct push).
-- **Named checks** (`generate.CHECKS`), so tests can show which check rejects each case.
+- **Smaller pieces.** A subtraction macro for the common reduced case, an extension multiplication without two
+  `SWAP`s, `LEFT` and `RIGHT` where a substring starts or ends at the edge, and a direct push of the byte `0x81`
+  (`OP_1NEGATE` is `OP_SUCCESS` in leaf 0xC2, and the node accepts the direct push).
+- **Labelled checks**, so tests can show which check rejects each case.
 
 ## What was cut from the source repository, and why
 
@@ -279,6 +290,8 @@ Independent correctness and minimalism reviews proposed these; they were left ou
   million varops, but adds a 13th setup item and a second identity to check.
 - **Reading the query position inside the query macro.** It shrinks only the plain script; the compressed script
   does not change.
+- **Cutting trace rows into 16-word chunks before reading words.** It saves about 14 million varops and almost no
+  weight, for more code.
 - **The plain script as the default, with `gsr` optional.** The default stays `gsr compress`, so the numbers
   compare with the GSR Groth16 verifier PoC, which uses the same tooling.
 - **Dropping the stack meter.** Stack peaks are one of the reported measurements.
@@ -287,6 +300,11 @@ Independent correctness and minimalism reviews proposed these; they were left ou
   checks it.
 - **Pinning the reference verifier's rejections to a check.** Its errors are coarse (`InvalidProof` covers most
   checks), so the tests compare only its verdicts.
+- **Tests that change one lane of a compared value.** They would catch a comparison weakened to look at part of a
+  packed value, but need intermediate values the reference does not expose. Each field comparison is one
+  `NUMEQUALVERIFY` on a whole packed value.
+- **Moving the history sections (changes, cuts, these suggestions) out of the README.** They answer what readers
+  coming from the source repository ask first.
 - **Sharing `compact()` between `tools/node.py` and `verifier/script.py`.** The duplicate keeps `tools/node.py`
   independent of `verifier/`.
 

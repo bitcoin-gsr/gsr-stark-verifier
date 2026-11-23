@@ -22,41 +22,29 @@ def lane_mask(bits: int, lanes: int = LANES) -> int:
     return pack([(1 << bits) - 1] * lanes)
 
 
-def barrett_bits(bound: int) -> int:
-    assert (bound - 1).bit_length() <= 78, bound
-    return 78
+BARRETT_BITS = 78  # Barrett input bound: lanes < 2**78
 
 
-class Barrett:
-    """Lane-wise x -> x - q*P with q = floor-estimate(x / P); needs lanes < 2**bits, returns lanes < 4P."""
-
-    A = 30
-
-    def __init__(self, bits: int) -> None:
-        assert 36 <= bits <= 78
-        self.bits = bits
-        self.m = (1 << bits) // P
-        self.b = bits - self.A
-        assert (bits - self.A) + self.m.bit_length() <= W
-        self.mask1 = lane_mask(W - self.A)
-        self.mask2 = lane_mask(W - self.b)
-
-    def ops(self) -> list:
-        return ["DUP", self.A, "RSHIFT", self.mask1, "AND", self.m, "MUL", self.b, "RSHIFT", self.mask2, "AND",
-                P, "MUL", "SUB"]
+def barrett_ops() -> list:
+    """Lane-wise x -> x - q*P with q = floor-estimate(x / P); needs lanes < 2**78, returns lanes < 4P."""
+    a, b = 30, BARRETT_BITS - 30
+    m = (1 << BARRETT_BITS) // P
+    assert b + m.bit_length() <= W
+    return ["DUP", a, "RSHIFT", lane_mask(W - a), "AND", m, "MUL", b, "RSHIFT", lane_mask(W - b), "AND",
+            P, "MUL", "SUB"]
 
 
 EXT_PRODUCT = 1 << 72
 EXT_K = P * -(-(NBETA_ABS * EXT_PRODUCT) // P)
 EXT_K4 = pack([EXT_K] * LANES)
 EXT_MASK4 = (1 << (W * LANES)) - 1
-EXT_BARRETT = Barrett(barrett_bits(EXT_K + EXT_PRODUCT))
+assert EXT_K + EXT_PRODUCT <= 1 << BARRETT_BITS
 
 
 def ext_mul_ops() -> list:
     """(a b -- a*b) for lanes < 2**35; result lanes < 4P."""
-    return ["MUL", "DUP", EXT_MASK4, "AND", "SWAP", W * LANES, "RSHIFT", NBETA_ABS, "MUL", "SWAP", EXT_K4, "ADD",
-            "SWAP", "SUB"] + EXT_BARRETT.ops()
+    return ["MUL", "DUP", EXT_MASK4, "AND", EXT_K4, "ADD", "SWAP", W * LANES, "RSHIFT", NBETA_ABS, "MUL",
+            "SUB"] + barrett_ops()
 
 
 CANON_C2 = pack([(1 << 33) - 2 * P] * LANES)
@@ -73,8 +61,13 @@ def canon_ops() -> list:
 ZERO8 = bytes(8)
 
 
+def column_ops(stride: int) -> list:
+    """(s off -- packed) for the little-endian words w0..w3 of s at byte offsets off + 4 * stride * j:
+    w0 | 0^8 | w1 | 0^8 | w2 | 0^8 | w3. Stride 1 spreads four consecutive words."""
+    b = 4 * stride
+    return [3 * b + 4, "SUBSTR", "DUP", 4, "LEFT", ZERO8, "CAT", "OVER", b, 4, "SUBSTR", "CAT", ZERO8, "CAT",
+            "OVER", 2 * b, 4, "SUBSTR", "CAT", ZERO8, "CAT", "SWAP", 4, "RIGHT", "CAT"]
+
+
 def spread_ops() -> list:
-    """(s off -- packed) for the 16 bytes of s at off, four little-endian words:
-    w0 | 0^8 | w1 | 0^8 | w2 | 0^8 | w3."""
-    return [16, "SUBSTR", "DUP", 0, 4, "SUBSTR", ZERO8, "CAT", "OVER", 4, 4, "SUBSTR", "CAT", ZERO8, "CAT",
-            "OVER", 8, 4, "SUBSTR", "CAT", ZERO8, "CAT", "SWAP", 12, 4, "SUBSTR", "CAT"]
+    return column_ops(1)

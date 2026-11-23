@@ -75,8 +75,8 @@ class Field:
     def reduce_top(self) -> V:
         t = self.a.top()
         if t.ext:
-            bits = pk.barrett_bits(t.bound)
-            return self.fn(FN_BARRETT, pk.Barrett(bits).ops(), 1, V("r", pk.REDUCED, True))
+            assert t.bound <= 1 << pk.BARRETT_BITS, t.bound
+            return self.fn(FN_BARRETT, pk.barrett_ops(), 1, V("r", pk.REDUCED, True))
         self.a.push(P)
         return self.a.op("MOD", 2, V("r", P, False)).top()
 

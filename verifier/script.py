@@ -8,9 +8,9 @@ OPS = {
     "IF": 0x63, "ENDIF": 0x68, "VERIFY": 0x69,
     "TOALTSTACK": 0x6B, "FROMALTSTACK": 0x6C, "2DROP": 0x6D, "DROP": 0x75, "DUP": 0x76,
     "OVER": 0x78, "PICK": 0x79, "ROLL": 0x7A, "ROT": 0x7B, "SWAP": 0x7C, "CAT": 0x7E, "SUBSTR": 0x7F,
-    "LEFT": 0x80, "SIZE": 0x82, "AND": 0x84, "OR": 0x85, "XOR": 0x86, "EQUAL": 0x87, "EQUALVERIFY": 0x88,
-    "2DIV": 0x8E, "ADD": 0x93, "SUB": 0x94, "MUL": 0x95, "MOD": 0x97, "LSHIFT": 0x98, "RSHIFT": 0x99,
-    "NUMEQUAL": 0x9C, "NUMEQUALVERIFY": 0x9D, "SHA256": 0xA8,
+    "LEFT": 0x80, "RIGHT": 0x81, "SIZE": 0x82, "AND": 0x84, "OR": 0x85, "XOR": 0x86, "EQUAL": 0x87,
+    "EQUALVERIFY": 0x88, "2DIV": 0x8E, "ADD": 0x93, "SUB": 0x94, "MUL": 0x95, "MOD": 0x97, "LSHIFT": 0x98,
+    "RSHIFT": 0x99, "NUMEQUAL": 0x9C, "NUMEQUALVERIFY": 0x9D, "SHA256": 0xA8,
     # Reusable macros draft: declarations open the script; a reference is OP_CALLMACRO <CompactSize index>.
     "MACRO": 0xD0, "CALLMACRO": 0xD1,
 }
@@ -218,6 +218,13 @@ class Asm:
     def drop(self, v: V) -> None:
         self.roll(v)
         self.op("DROP", 1)
+
+    def substr(self, begin: int, size: int, v: V | None = None) -> "Asm":
+        """(s -- s[begin:begin+size]); LEFT when begin is 0."""
+        if begin:
+            self.push(begin)
+        self.push(size)
+        return self.op("SUBSTR" if begin else "LEFT", 3 if begin else 2, v or V())
 
     def call(self, fid: int, pops: int, *pushes: V) -> "Asm":
         self.s.callmacro(fid)

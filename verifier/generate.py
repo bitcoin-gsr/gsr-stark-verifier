@@ -21,11 +21,12 @@ from field import FN_SPREAD, Field, norm
 from script import Asm, Script, V, assemble
 
 FN_SPLIT = 5
-FN_QUERY = 6
+FN_COLUMN = {16: 6, 64: 7}
+FN_QUERY = 8
 PO2 = 18
 DOMAIN_PO2 = PO2 + 2
-TRACE_TOP = 32
-TRACE_LEVELS = 15
+TRACE_TOP = wit.TRACE_TOP
+TRACE_LEVELS = wit.TRACE_LEVELS
 FRI_ROUNDS = 3
 FRI_DOMAIN_PO2 = [16, 12, 8]
 FRI_LEVELS = wit.FRI_LEVELS
@@ -39,7 +40,7 @@ QUERY_ITEMS = ["accum", "accum_path", "code", "code_path", "data", "data_path", 
 CLAIM_OUT = 16
 SETUP_ITEMS = ["out", "ctrl_index", "ctrl_path", "code_top", "data_top", "accum_top", "check_top", "coeff",
                "fri_top0", "fri_top1", "fri_top2", "final"]
-# Every check the verifier makes ends in one VERIFY, named here.
+# The kinds of check the verifier makes; each check ends in one VERIFY (see Gen.verify).
 CHECKS = ("size", "range", "po2", "outputs", "code root", "control path", "constraint", "z4", "merkle", "deep",
           "fri", "final")
 
@@ -104,10 +105,8 @@ class Rng:
             self.step()
         a = self.a
         a.pick(self.p0)
-        a.push(4 * self.used)
-        a.push(4)
         self.used += 1
-        return a.op("SUBSTR", 3, V("w", 1 << 32)).top()
+        return a.substr(4 * self.used - 4, 4, V("w", 1 << 32)).top()
 
     def elem(self) -> V:
         a = self.a
@@ -137,27 +136,29 @@ class Rng:
 
 class Gen:
     def __init__(self, statement: Statement, circuit: dict, disabled: frozenset[str] = frozenset()) -> None:
-        """`disabled`: names from CHECKS whose final VERIFY becomes DROP. Tests use this to show which check
+        """`disabled`: check labels (see `verify`) whose VERIFY becomes DROP. Tests use this to show which check
         rejects a bad witness; the verifier itself disables nothing."""
-        assert disabled <= set(CHECKS)
         self.disabled = disabled
+        self.labels: set[str] = set()
         self.stmt = statement
         self.circuit = circuit
         self.taps = ref.TapSet(circuit)
         self.layout = wit.Layout(self.taps)
         self.used: dict[int, list | Script] = {}
 
-    def verify(self, check: str, op: str = "") -> list:
-        """`op` followed by VERIFY (fused where Script has the opcode) for check `check`."""
-        assert check in CHECKS
-        if check in self.disabled:
+    def verify(self, label: str, op: str = "") -> list:
+        """`op` followed by VERIFY (fused where Script has the opcode) for one check. Its label is a kind from
+        CHECKS, followed for repeated kinds by the item, tap combination or FRI round, e.g. "merkle:data"."""
+        assert label.split(":")[0] in CHECKS
+        self.labels.add(label)
+        if label in self.disabled:
             return [op, "DROP"] if op else ["DROP"]
         return [op + "VERIFY"]
 
     # ---- shared emitters (work on any Asm) ----
     def size_check(self, a: Asm, v: V, n: int) -> None:
         a.roll(v)
-        a.raw(assemble(["SIZE", n, *self.verify("size", "NUMEQUAL")]), 0)
+        a.raw(assemble(["SIZE", n, *self.verify("size:" + v.tag, "NUMEQUAL")]), 0)
 
     def range_check(self, a: Asm, v: V, masks: dict) -> None:
         """Every little-endian u32 word of `v` is < P: add 2^32-P to even (resp. odd) words in isolation and
@@ -176,16 +177,14 @@ class Gen:
         a.op("ADD", 2, V())
         a.pick(masks["me"])
         a.op("AND", 2, V())
-        a.raw(assemble(["OR", 0, *self.verify("range", "NUMEQUAL")]), 2)
+        a.raw(assemble(["OR", 0, *self.verify("range:" + v.tag, "NUMEQUAL")]), 2)
 
     @staticmethod
     def top_root(a: Asm, top: V, n: int) -> V:
         level = []
         for i in range(n // 2):
             a.pick(top)
-            a.push(64 * i)
-            a.push(64)
-            level.append(a.op("SUBSTR", 3, V()).op("SHA256", 1, V("h")).top())
+            level.append(a.substr(64 * i, 64, V()).op("SHA256", 1, V("h")).top())
         while len(level) > 1:
             nxt = []
             for j in range(0, len(level), 2):
@@ -200,40 +199,21 @@ class Gen:
         a.op("SHA256", 1, V("cur"))
         for k in range(levels):
             a.pick(path)
-            a.push(32 * k)
-            a.push(32)
-            a.op("SUBSTR", 3, V())
+            a.substr(32 * k, 32, V())
             a.pick(bits[k])
             a.raw(assemble(["IF", "SWAP", "ENDIF", "CAT", "SHA256"]), 3, V("cur"))
         a.pick(top)
         a.pick(toff)
         a.push(32)
         a.op("SUBSTR", 3, V())
-        a.raw(assemble(self.verify("merkle", "EQUAL")), 2)
+        a.raw(assemble(self.verify("merkle:" + row.tag, "EQUAL")), 2)
 
-    @staticmethod
-    def column(a: Asm, x: V, stride: int, i: int, consts: dict) -> V:
-        """Extension element from words (i, i+stride, i+2 stride, i+3 stride) of `x`, packed into 96-bit lanes:
-        mask the four words, then one multiplication moves word j from bit 32*stride*j to 3G + 96 j."""
+    def column(self, a: Asm, x: V, stride: int, i: int) -> V:
+        """Extension element from words (i, i+stride, i+2 stride, i+3 stride) of `x`, packed into 96-bit lanes."""
         a.pick(x)
-        if i:
-            a.push(32 * i)
-            a.op("RSHIFT", 2, V())
-        a.pick(consts[f"mcol{stride}"])
-        a.op("AND", 2, V())
-        a.pick(consts[f"ccol{stride}"])
-        a.op("MUL", 2, V())
-        a.push(3 * (32 * stride - pk.W))
-        a.op("RSHIFT", 2, V())
-        a.pick(consts["mask4"])
-        return a.op("AND", 2, V("col", P, True)).top()
-
-    @staticmethod
-    def column_consts(stride: int) -> tuple[int, int]:
-        g = 32 * stride - pk.W
-        mcol = sum(0xFFFFFFFF << (32 * stride * j) for j in range(4))
-        ccol = sum(1 << (g * (3 - j)) for j in range(4))
-        return mcol, ccol
+        a.push(4 * i)
+        self.used[FN_COLUMN[stride]] = pk.column_ops(stride)
+        return a.call(FN_COLUMN[stride], 2, V("col", P, True)).top()
 
     # ---- constraint evaluation (poly_ext), one straight-line block in the main script ----
     def poly_ext(self, f: Field, eval_u: list, out_vals: dict, mix: list[V], poly_mix: V) -> V:
@@ -400,9 +380,7 @@ class Gen:
             terms = []
             for r, g, off in members[c]:
                 a.pick(rows[g])
-                a.push(4 * off)
-                a.push(4)
-                a.op("SUBSTR", 3, V("w", P))
+                a.substr(4 * off, 4, V("w", P))
                 if r:
                     a.pick(pv["mixpow"][r])
                     a.op("MUL", 2, V("mw", pk.REDUCED * P, True))
@@ -443,7 +421,7 @@ class Gen:
             e = f.add(e, u, True, True)
             e = f.sub(e, tot[c], True, True)
             f.canon(e)
-            a.raw(assemble([0, *self.verify("deep", "NUMEQUAL")]), 1)
+            a.raw(assemble([0, *self.verify(f"deep:{c}", "NUMEQUAL")]), 1)
         for v in qv:
             a.roll(v)
         goal = f.reduce(f.sum(qv))
@@ -458,11 +436,11 @@ class Gen:
             self.merkle(a, row, path, FRI_LEVELS[r], bits, pv[f"fri_top{r}"], fri_toff[r])
             a.drop(path)
             gc = f.canon(goal)
-            cols = [self.column(a, row, 16, i, pv) for i in range(16)]
+            cols = [self.column(a, row, 16, i) for i in range(16)]
             a.pick(quot[r])
             a.raw(assemble([15, "SWAP", "SUB", "PICK"]), 1, V("dq"))
             a.pick(gc)
-            a.raw(assemble(self.verify("fri", "NUMEQUAL")), 2)
+            a.raw(assemble(self.verify(f"fri:{r}", "NUMEQUAL")), 2)
             y = f.reduce(f.mul(pv["rmix"][r], s_r[r]))
             lvl, ys, w = cols, y, bb.ROU_REV[4]
             while len(lvl) > 1:
@@ -548,9 +526,7 @@ class Gen:
         self.range_check(m, out, masks)
         commit_bytes(out)
         m.pick(out)
-        m.push(4 * (OUT_WORDS - 1))
-        m.push(4)
-        m.op("SUBSTR", 3, V())
+        m.substr(4 * (OUT_WORDS - 1), 4, V())
         m.raw(assemble([PO2, *self.verify("po2", "NUMEQUAL")]), 1)
         fixed = self.stmt.fixed_out()
         m.pick(out)
@@ -562,9 +538,7 @@ class Gen:
         for i in range(circuit["output_size"]):
             if i not in fixed:
                 m.pick(out)
-                m.push(4 * i)
-                m.push(4)
-                m.op("SUBSTR", 3, V())
+                m.substr(4 * i, 4, V())
                 m.push(bb.R_INV)
                 out_vals[i] = m.raw(assemble(["MUL", P, "MOD"]), 2, V(f"out{i}", P)).top()
         m.drop(out)
@@ -589,9 +563,7 @@ class Gen:
                 for k in range(8):
                     m.roll(cur)
                     m.pick(path)
-                    m.push(32 * k)
-                    m.push(32)
-                    m.op("SUBSTR", 3, V())
+                    m.substr(32 * k, 32, V())
                     m.pick(idx)
                     cur = m.raw(assemble([1, "AND", 0, "ADD", "IF", "SWAP", "ENDIF", "CAT", "SHA256"]), 3,
                                 V("cur")).top()
@@ -620,9 +592,7 @@ class Gen:
         for c in range(0, n_coeff, 16):
             k = min(16, n_coeff - c)
             m.pick(coeff)
-            m.push(16 * c)
-            m.push(16 * k)
-            chunk = m.op("SUBSTR", 3, V("chunk")).top()
+            chunk = m.substr(16 * c, 16 * k, V("chunk")).top()
             for e in range(k):
                 m.pick(chunk)
                 m.push(16 * e)
@@ -743,13 +713,7 @@ class Gen:
         self.size_check(m, final, 16 * FINAL_DEGREE)
         self.range_check(m, final, masks)
         commit_bytes(final)
-        consts = {}
-        for stride in (16, 64):
-            mc, cc = self.column_consts(stride)
-            consts[f"mcol{stride}"] = m.push(mc, V(f"mcol{stride}"))
-            consts[f"ccol{stride}"] = m.push(cc, V(f"ccol{stride}"))
-        consts["mask4"] = m.push(pk.EXT_MASK4, V("mask4"))
-        final_c = [self.column(m, final, 64, k, consts) for k in range(FINAL_DEGREE)]
+        final_c = [self.column(m, final, 64, k) for k in range(FINAL_DEGREE)]
         m.drop(final)
 
         blob = m.pick(rng.p0)
@@ -760,11 +724,10 @@ class Gen:
             blob = m.op("CAT", 2, V("posblob")).top()
 
         # compact everything the queries need into a fixed persistent block
-        pv = {"masks": short, "mixpow": mixpow, "cu": cu, "dcoef": dcoef, "rmix": rmix, "final": final_c,
-              "mcol16": consts["mcol16"], "ccol16": consts["ccol16"], "mask4": consts["mask4"]}
+        pv = {"masks": short, "mixpow": mixpow, "cu": cu, "dcoef": dcoef, "rmix": rmix, "final": final_c}
         pv.update({g + "_top": tops[g] for g in ("code", "data", "accum", "check")})
         pv.update({f"fri_top{r}": tops[f"fri_top{r}"] for r in range(FRI_ROUNDS)})
-        keep: list = list(short.values()) + [consts["mcol16"], consts["ccol16"], consts["mask4"]]
+        keep: list = list(short.values())
         keep += [tops[k] for k in ("code", "data", "accum", "check")] + [tops[f"fri_top{r}"] for r in range(3)]
         keep += mixpow[1:] + cu_flat + [v for d in dcoef for v in d] + rmix + final_c + [blob]
         assert all(isinstance(v, V) for v in keep)
@@ -774,11 +737,9 @@ class Gen:
         region = len(m.st) - len(base)
         m.s.drop_n(region)
         m.st = list(base)
-        copies = []
         for v in keep:
             m.s.op("FROMALTSTACK")
             m.st.append(v)
-            copies.append(v)
         persist = list(m.st[len(base):])
         m.active = False
 
@@ -787,9 +748,7 @@ class Gen:
 
         for q in range(ref.QUERIES):
             m.pick(blob)
-            m.push(4 * q)
-            m.push(4)
-            m.op("SUBSTR", 3, V())
+            m.substr(4 * q, 4, V())
             m.push(0xFFFFF)
             m.raw(assemble(["AND", 0, "ADD"]), 2, V("pos"))
             m.call(FN_QUERY, 1)

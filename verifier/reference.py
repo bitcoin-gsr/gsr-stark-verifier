@@ -96,12 +96,12 @@ class ReadIOP:
             raise VerifyError("ReceiptFormatError")
 
 
-def top_size_for(row_size: int, queries: int = QUERIES) -> int:
+def top_size_for(row_size: int) -> int:
     layers = row_size.bit_length() - 1
     assert 1 << layers == row_size
     top_layer = 0
     for i in range(1, layers):
-        if (1 << i) > queries:
+        if (1 << i) > QUERIES:
             break
         top_layer = i
     return 1 << top_layer
@@ -228,7 +228,7 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
 
     groups: list = [None] * 3
     groups[GROUP_CODE] = MerkleVerifier(iop, domain, taps.group_size(GROUP_CODE))
-    check_code(po2, groups[GROUP_CODE].root)
+    check_code(groups[GROUP_CODE].root)
     groups[GROUP_DATA] = MerkleVerifier(iop, domain, taps.group_size(GROUP_DATA))
     mix = [iop.rng.random_elem() for _ in range(circuit["mix_size"])]
     groups[GROUP_ACCUM] = MerkleVerifier(iop, domain, taps.group_size(GROUP_ACCUM))
@@ -358,7 +358,7 @@ def verify_receipt(receipt: dict, seal_bytes: bytes) -> list[list]:
     control_root = bytes.fromhex(receipt["control_root"])
     proof = receipt["control_inclusion_proof"]
 
-    def check_code(_po2: int, code_root: bytes) -> None:
+    def check_code(code_root: bytes) -> None:
         if code_root != control_id:
             raise VerifyError("ControlVerificationError")
         cur, index = code_root, proof["index"]
