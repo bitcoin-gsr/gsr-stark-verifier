@@ -7,12 +7,10 @@ import struct
 
 import babybear as bb
 import reference as ref
-from babybear import P
 
 TRACE_TOP = 32
 TRACE_LEVELS = 15
 FRI_LEVELS = [11, 7, 3]
-COMBOS = 5
 
 
 class Layout:
@@ -56,41 +54,8 @@ def split_seal(seal_bytes: bytes, layout: Layout) -> dict:
     return s
 
 
-def row_words(b: bytes) -> list[int]:
-    return list(struct.unpack(f"<{len(b) // 4}I", b))
-
-
-def deep_hints(split: dict, trace: dict, taps: "ref.TapSet") -> list[bytes]:
-    """Per query, q_c = (tot_c - U_c(x)) / D_c(x) for the five tap combos and the check combo, over R-scaled
-    (Montgomery-word) row values; the Script checks q_c * D_c(x) == tot_c - U_c(x) instead of inverting."""
-    z, fri_mix = trace["z"], trace["fri_mix"]
-    back_one = bb.ROU_REV[trace["po2"]]
-    combo_u = [bb.scale(c, bb.R) for c in trace["combo_u"]]
-    gen = bb.ROU_FWD[20]
-    pows, cur = [], bb.ONE
-    for _ in range(taps.reg_count + ref.CHECK_SIZE):
-        pows.append(cur)
-        cur = bb.mul(cur, fri_mix)
-    out = []
-    for q, tq in zip(split["queries"], trace["queries"]):
-        x = bb.e(pow(gen, tq["pos"], P))
-        rows = [row_words(q["accum"]), row_words(q["code"]), row_words(q["data"])]
-        tot = [bb.ZERO] * (COMBOS + 1)
-        for reg, mp in zip(taps.regs, pows):
-            tot[reg["combo"]] = bb.add(tot[reg["combo"]], bb.scale(mp, rows[reg["group"]][reg["offset"]]))
-        for i, w in enumerate(row_words(q["check"])):
-            tot[-1] = bb.add(tot[-1], bb.scale(pows[taps.reg_count + i], w))
-        hint = b""
-        for c in range(COMBOS + 1):
-            if c < COMBOS:
-                u = bb.poly_eval(combo_u[taps.combo_begin[c]:taps.combo_begin[c + 1]], x)
-                d = bb.ONE
-                for back in taps.combo(c):
-                    d = bb.mul(d, bb.sub(x, bb.scale(z, pow(back_one, back, P))))
-            else:
-                u = combo_u[taps.tot_combo_backs]
-                d = bb.sub(x, bb.power(z, 4))
-            qc = bb.mul(bb.sub(tot[c], u), bb.inv(d))
-            hint += ref.words_bytes(list(qc))
-        out.append(hint)
-    return out
+def deep_hints(deep: list[list]) -> list[bytes]:
+    """Per query, the DEEP quotients q_c = (tot_c - U_c(x)) / D_c(x) of the five tap combos and the check combo
+    (from `reference.verify_receipt`), scaled by R: the Script checks q_c * D_c(x) == tot_c - U_c(x) over R-scaled
+    (Montgomery-word) row values."""
+    return [b"".join(ref.words_bytes(list(bb.scale(qc, bb.R))) for qc in quots) for quots in deep]

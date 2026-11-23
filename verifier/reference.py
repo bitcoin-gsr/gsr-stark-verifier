@@ -2,15 +2,13 @@
 """Reference verifier for RISC Zero v3.0.6 succinct receipts under the `sha-256-padded` hash suite.
 
 A line-by-line port of risc0_zkp::verify::verify and SuccinctReceipt::verify_integrity_with_context. It is
-the specification the Script generator is written against: every value the Script derives (transcript
-state, challenges, query positions, Merkle roots, FRI goals) is recorded in `trace`, and the DEEP quotient hints
-the Script takes as witness are computed from it (witness.py). The source repository checked these values and the
-accept/reject verdicts against RISC Zero's native verifier; tests/ checks the verdicts against the Script.
+the specification the Script generator is written against. `verify_receipt` returns each query's DEEP quotients,
+which the prover hands the Script as hints (witness.py). The source repository checked this port against RISC
+Zero's native verifier; tests/ checks its verdicts against the Script's.
 """
 import hashlib
 import json
 import struct
-import sys
 from pathlib import Path
 
 import babybear as bb
@@ -73,8 +71,8 @@ class Rng:
 
 
 class ReadIOP:
-    def __init__(self, seal: list[int], trace: dict) -> None:
-        self.seal, self.pos, self.rng, self.trace = seal, 0, Rng(), trace
+    def __init__(self, seal: list[int]) -> None:
+        self.seal, self.pos, self.rng = seal, 0, Rng()
 
     def read_u32s(self, n: int) -> list[int]:
         if self.pos + n > len(self.seal):
@@ -91,7 +89,6 @@ class ReadIOP:
         return out
 
     def commit(self, digest: bytes) -> None:
-        self.trace.setdefault("commits", []).append(digest.hex())
         self.rng.mix(digest)
 
     def verify_complete(self) -> None:
@@ -205,13 +202,14 @@ def ext_from_words(raw: list[int]) -> tuple:
     return tuple(bb.from_mont(w) for w in raw)
 
 
-def verify_seal(seal: list[int], trace: dict, check_code) -> list[int]:
-    """risc0_zkp::verify::verify for the recursion circuit; returns the decoded output globals."""
+def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
+    """risc0_zkp::verify::verify for the recursion circuit; returns the decoded output globals and each query's
+    DEEP quotients."""
     circuit = load_circuit()
     taps = TapSet(circuit)
     if not seal:
         raise VerifyError("ReceiptFormatError")
-    iop = ReadIOP(seal, trace)
+    iop = ReadIOP(seal)
 
     def info_hash(info: bytes) -> bytes:
         return sha(words_bytes([bb.to_mont(b) for b in info] + [0] * (16 - len(info))))
@@ -227,7 +225,6 @@ def verify_seal(seal: list[int], trace: dict, check_code) -> list[int]:
         raise VerifyError("ReceiptFormatError")
     tot_cycles = 1 << po2
     domain = INV_RATE * tot_cycles
-    trace.update(po2=po2, out=out)
 
     groups: list = [None] * 3
     groups[GROUP_CODE] = MerkleVerifier(iop, domain, taps.group_size(GROUP_CODE))
@@ -235,7 +232,6 @@ def verify_seal(seal: list[int], trace: dict, check_code) -> list[int]:
     groups[GROUP_DATA] = MerkleVerifier(iop, domain, taps.group_size(GROUP_DATA))
     mix = [iop.rng.random_elem() for _ in range(circuit["mix_size"])]
     groups[GROUP_ACCUM] = MerkleVerifier(iop, domain, taps.group_size(GROUP_ACCUM))
-    trace.update(roots=[g.root.hex() for g in groups], mix=mix)
 
     poly_mix = iop.rng.random_ext()
     check_merkle = MerkleVerifier(iop, domain, CHECK_SIZE)
@@ -261,7 +257,6 @@ def verify_seal(seal: list[int], trace: dict, check_code) -> list[int]:
             unit = tuple(1 if j == k else 0 for j in range(4))
             check = bb.add(check, bb.mul(bb.mul(coeff_u[nt + rmi + 4 * k], zi), unit))
     check = bb.mul(check, bb.sub(bb.power(bb.scale(z, 3), tot_cycles), bb.ONE))
-    trace.update(poly_mix=poly_mix, z=z, result=result, check=check, check_root=check_merkle.root.hex())
     if check != result:
         raise VerifyError("InvalidProof")
 
@@ -282,11 +277,10 @@ def verify_seal(seal: list[int], trace: dict, check_code) -> list[int]:
         cur_pos += 1
         check_mix_pows.append(cur_mix)
         cur_mix = bb.mul(cur_mix, fri_mix)
-    trace.update(fri_mix=fri_mix, combo_u=combo_u)
 
     gen = bb.ROU_FWD[domain.bit_length() - 1]
 
-    def fri_eval_taps(pos: int) -> tuple:
+    def fri_eval_taps(pos: int, quots: list) -> tuple:
         x = pow(gen, pos, P)
         rows = [[bb.from_mont(w) for w in g.verify(iop, pos)] for g in groups]
         check_row = [bb.from_mont(w) for w in check_merkle.verify(iop, pos)]
@@ -295,17 +289,20 @@ def verify_seal(seal: list[int], trace: dict, check_code) -> list[int]:
             tot[reg["combo"]] = bb.add(tot[reg["combo"]], bb.scale(cur, rows[reg["group"]][reg["offset"]]))
         for i, cur in enumerate(check_mix_pows):
             tot[-1] = bb.add(tot[-1], bb.scale(cur, check_row[i]))
-        ret = bb.ZERO
         xe = bb.e(x)
         for i in range(taps.combos_count):
             num = bb.sub(tot[i], bb.poly_eval(combo_u[taps.combo_begin[i]:taps.combo_begin[i + 1]], xe))
             divisor = bb.ONE
             for back in taps.combo(i):
                 divisor = bb.mul(divisor, bb.sub(xe, bb.scale(z, pow(back_one, back, P))))
-            ret = bb.add(ret, bb.mul(num, bb.inv(divisor)))
+            quots.append(bb.mul(num, bb.inv(divisor)))
         check_num = bb.sub(tot[-1], combo_u[taps.tot_combo_backs])
         check_div = bb.sub(xe, bb.power(z, INV_RATE))
-        return bb.add(ret, bb.mul(check_num, bb.inv(check_div)))
+        quots.append(bb.mul(check_num, bb.inv(check_div)))
+        ret = bb.ZERO
+        for qc in quots:
+            ret = bb.add(ret, qc)
+        return ret
 
     # FRI
     degree = tot_cycles
@@ -321,12 +318,11 @@ def verify_seal(seal: list[int], trace: dict, check_code) -> list[int]:
     final_vals = [bb.from_mont(w) for w in final_raw]
     final_poly = [tuple(final_vals[j * degree + i] for j in range(4)) for i in range(degree)]
     fgen = bb.ROU_FWD[domain.bit_length() - 1]
-    trace.update(fri_round_mix=[r["mix"] for r in rounds], final_poly=final_poly, queries=[])
+    deep = []
     for _ in range(QUERIES):
         pos = iop.rng.random_bits(orig_domain.bit_length() - 1)
-        q: dict = {"pos": pos}
-        goal = fri_eval_taps(pos)
-        q["goals"] = [goal]
+        deep.append([])
+        goal = fri_eval_taps(pos, deep[-1])
         for r in rounds:
             quot, group = pos // r["domain"], pos % r["domain"]
             data = [bb.from_mont(w) for w in r["merkle"].verify(iop, group)]
@@ -339,24 +335,16 @@ def verify_seal(seal: list[int], trace: dict, check_code) -> list[int]:
             bb.bit_reverse(data_ext)
             goal = bb.poly_eval(data_ext, bb.scale(r["mix"], inv_wk))
             pos = group
-            q["goals"].append(goal)
         fx = bb.poly_eval(final_poly, bb.e(pow(fgen, pos, P)))
-        q["final_pos"] = pos
-        trace["queries"].append(q)
         if fx != goal:
             raise VerifyError("InvalidProof")
     iop.verify_complete()
-    return out
+    return out, deep
 
 
-def tagged_struct(tag: str, down: list[bytes], data: list[int]) -> bytes:
-    return sha(sha(tag.encode()) + b"".join(down) + b"".join(struct.pack("<I", d) for d in data)
-               + struct.pack("<H", len(down)))
-
-
-def verify_receipt(receipt: dict, seal_bytes: bytes, trace: dict | None = None) -> None:
-    """SuccinctReceipt::verify_integrity_with_context with fixed verifier parameters from `receipt`."""
-    trace = {} if trace is None else trace
+def verify_receipt(receipt: dict, seal_bytes: bytes) -> list[list]:
+    """SuccinctReceipt::verify_integrity_with_context with fixed verifier parameters from `receipt`; returns each
+    query's DEEP quotients."""
     if receipt["hashfn"] != "sha-256-padded":
         raise VerifyError("InvalidHashSuite")
     if receipt["proof_system_info"] != PROOF_SYSTEM_INFO.decode():
@@ -381,7 +369,7 @@ def verify_receipt(receipt: dict, seal_bytes: bytes, trace: dict | None = None) 
         if cur != control_root:
             raise VerifyError("ControlVerificationError")
 
-    out = verify_seal(seal, trace, check_code)
+    out, deep = verify_seal(seal, check_code)
     inner = bytes.fromhex(receipt["inner_control_root"] or receipt["control_root"])
     if words_bytes(out[0:16:2]) != inner:
         raise VerifyError("ControlVerificationError")
@@ -390,27 +378,4 @@ def verify_receipt(receipt: dict, seal_bytes: bytes, trace: dict | None = None) 
         raise VerifyError("ReceiptFormatError")
     if b"".join(struct.pack("<H", h) for h in halves) != bytes.fromhex(receipt["claim_digest"]):
         raise VerifyError("JournalDigestMismatch")
-
-
-def claim_digest(c: dict) -> bytes:
-    """ReceiptClaim digest from its component digests (risc0-zkvm claim/receipt.rs)."""
-    return tagged_struct("risc0.ReceiptClaim", [bytes.fromhex(c[k]) for k in ("input", "pre", "post", "output")],
-                         [c["sys_exit"], c["user_exit"]])
-
-
-def output_digest(journal_digest: bytes, assumptions_digest: bytes) -> bytes:
-    return tagged_struct("risc0.Output", [journal_digest, assumptions_digest], [])
-
-
-def main() -> None:
-    receipt = json.loads(Path(sys.argv[1]).read_text())
-    seal = Path(sys.argv[2]).read_bytes()
-    try:
-        verify_receipt(receipt, seal)
-        print("REFERENCE_OK")
-    except VerifyError as err:
-        print("REFERENCE_ERR", err)
-
-
-if __name__ == "__main__":
-    main()
+    return deep

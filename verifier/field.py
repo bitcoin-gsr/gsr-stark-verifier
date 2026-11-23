@@ -1,15 +1,11 @@
 """Emit packed BabyBear arithmetic onto an `Asm`, tracking lane bounds and inserting reductions only when needed."""
 import packed as pk
 from babybear import P
-from script import Asm, V, assemble, num as num_bytes
+from script import Asm, V, num as num_bytes
 
-FN_MUL, FN_CANON, FN_SPREAD = 1, 2, 3
+FN_MUL, FN_CANON, FN_SPREAD, FN_BARRETT, FN_SUB = 0, 1, 2, 3, 4  # macro indexes, in declaration order
 ADD_LIMIT = 1 << 76
 PRODUCT_LIMIT = 1 << 72
-
-
-def fn_barrett(bits: int) -> int:
-    return 4 + (bits - 33) // 4
 
 
 def norm(c):
@@ -35,9 +31,9 @@ def is_ext(x) -> bool:
 
 
 class Field:
-    def __init__(self, a: Asm, inline: bool, used: dict, pool: list[int] | None = None) -> None:
+    def __init__(self, a: Asm, used: dict, pool: list[int] | None = None) -> None:
         """`pool`: large constants pushed once, up front, and picked wherever they are used."""
-        self.a, self.inline, self.used = a, inline, used
+        self.a, self.used = a, used
         self.counts: dict[int, int] = {}
         self.pool: dict[int, V] = {}
         serial = V.serial
@@ -63,11 +59,8 @@ class Field:
                       if (n >= 2 and len(num_bytes(value)) >= 4) or len(num_bytes(value)) >= 8)
 
     def fn(self, fid: int, ops: list, pops: int, out: V) -> V:
-        if self.inline:
-            self.a.raw(assemble(ops), pops, out)
-        else:
-            self.used[fid] = ops
-            self.a.call(fid, pops, out)
+        self.used[fid] = ops
+        self.a.call(fid, pops, out)
         return out
 
     def const(self, c) -> V:
@@ -83,7 +76,7 @@ class Field:
         t = self.a.top()
         if t.ext:
             bits = pk.barrett_bits(t.bound)
-            return self.fn(fn_barrett(bits), pk.Barrett(bits).ops(), 1, V("r", pk.REDUCED, True))
+            return self.fn(FN_BARRETT, pk.Barrett(bits).ops(), 1, V("r", pk.REDUCED, True))
         self.a.push(P)
         return self.a.op("MOD", 2, V("r", P, False)).top()
 
@@ -138,6 +131,11 @@ class Field:
         yb = y.bound if y.bound <= ADD_LIMIT else self.reduced_bound(y)
         k = P << max(0, (-(-yb // P) - 1).bit_length())
         kl = [k] * 4 if y.ext else [k, 0, 0, 0]
+        if isinstance(x, V) and y.ext and k == pk.REDUCED:
+            a = self.operand(x, cx, ADD_LIMIT)
+            b = self.operand(y, cy, ADD_LIMIT)
+            assert b.bound <= k
+            return self.fn(FN_SUB, ["SWAP", pk.pack(kl), "ADD", "SWAP", "SUB"], 2, V("-", a.bound + k, True))
         if isinstance(x, V):
             a = self.operand(x, cx, ADD_LIMIT)
             self.pooled(pk.pack(kl), V("k"))

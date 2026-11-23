@@ -3,7 +3,7 @@
 This repository verifies one RISC Zero STARK proof inside one Bitcoin transaction. The proof is a RISC Zero v3.0.6
 succinct receipt. The verifier is a Tapleaf 0xC2 script, which runs under the Great Script Restoration (GSR)
 proposals: the BIP 440 varops budget, the opcodes BIP 441 restores, and the reusable-macros draft. The spend weighs
-**321,376 WU**, uses **1,829,034,486 varops** of its 3,213,260,000 budget, is accepted under standard policy and is
+**312,419 WU**, uses **1,810,383,420 varops** of its 3,123,690,000 budget, is accepted under standard policy and is
 mined on regtest.
 
 > **Warning: research code. Do not use it in production.**
@@ -15,7 +15,8 @@ mined on regtest.
 > [`LICENSE`](LICENSE) for the disclaimer of warranty and liability.
 
 The code is extracted from [zkpinbtc/gsr-stark-verifier](https://github.com/zkpinbtc/gsr-stark-verifier)
-(`risc0-succinct/`, upstream `a10f734`). The generated script is byte-identical to that repository's.
+(`risc0-succinct/`, upstream `a10f734`). [Changes to the generator](#changes-to-the-generator) lists where the
+script now differs from that repository's.
 
 ## Measurements
 
@@ -23,37 +24,36 @@ The complete transaction (one input, one output) was metered by Core's interpret
 `testmempoolaccept` and mined on activated regtest. The node is
 [bitcoin-gsr/bitcoin](https://github.com/bitcoin-gsr/bitcoin) branch `gsr` at `de567461d0`.
 
-| | plain | `gsr compress` (default) | `gsr anchor` + `gsr compress` |
-|---|---:|---:|---:|
-| Script | 160,600 B | 91,550 B | 77,321 B |
-| Witness | 762 items, 227,724 B | same | same |
-| Transaction weight | 390,426 WU | **321,376 WU** | 307,147 WU |
-| Varops used / budget | 1,767,185,586 / 3,903,760,000 (45%) | **1,829,034,486** / 3,213,260,000 (57%) | 1,851,413,658 / 3,070,970,000 (60%) |
-| Unrolled script (limit 4,000,000 B) | 3,361,215 B | 3,361,215 B | 3,378,159 B |
-| Macro references visited | 15,553 | 156,744 | 139,599 |
-| Peak stack + altstack entries (limit 32,768) | 2,652 | 2,652 | 2,652 |
-| Peak stack + altstack bytes | 334,152 | 334,152 | 334,152 |
-| Largest element | 16,384 B | 16,384 B | 16,384 B |
-| SHA-256 calls | 4,712 | 4,712 | 4,712 |
+| | plain | `gsr compress` (default) |
+|---|---:|---:|
+| Script | 144,133 B | 82,592 B |
+| Witness | 762 items, 227,725 B | same |
+| Transaction weight | 373,960 WU | **312,419 WU** |
+| Varops used / budget | 1,758,078,720 / 3,739,100,000 (47%) | **1,810,383,420** / 3,123,690,000 (58%) |
+| Unrolled script (limit 4,000,000 B) | 3,383,504 B | 3,383,504 B |
+| Macro references visited | 16,878 | 139,473 |
+| Peak stack + altstack entries (limit 32,768) | 2,645 | 2,645 |
+| Peak stack + altstack bytes | 392,859 | 392,859 |
+| Largest element | 16,384 B | 16,384 B |
+| SHA-256 calls | 4,712 | 4,712 |
 
-All three fit the 400,000 WU standard limit. The varops budget is 10,000 × weight minus 500,000 for the leaf's
-commitment check, so a smaller script also gets a smaller budget. Compression moves repeated instruction
-sequences into macros. It costs varops (each macro reference visited is charged while unrolling) but saves weight.
-`gsr compress` alone unrolls to exactly the generated script, so it is the default. `gsr anchor` first
-rewrites deep stack reads to count from the stack bottom, which makes them repeat. It saves another 14,229 WU, but
-the script that runs is no longer the generated one byte for byte, and anchoring takes several minutes. The machine-readable
-reports are in [`reports/`](reports/).
+Both fit the 400,000 WU standard limit. The varops budget is 10,000 × weight minus 500,000 for the leaf's
+commitment check, so a smaller script also gets a smaller budget. `gsr compress` moves repeated instruction
+sequences into macros and unrolls to exactly the generated script. It saves weight but costs varops: unrolling is
+charged for every macro reference and every instruction it substitutes, plus the bytes it writes. The
+machine-readable reports are in [`reports/`](reports/).
 
 The 762 witness items are 12 setup items and 15 items for each of the 50 queries. Together they hold the
-222,668-byte seal, 4,800 bytes of DEEP quotient hints and the 256-byte control-ID inclusion path. The source repository measured 388,398 WU on the
-older `gsr-full` node (`d279905`). The plain script here is 2 kB larger because the `gsr` branch has no `OP_MULTI`.
+222,668-byte seal, 4,800 bytes of DEEP quotient hints, the 256-byte control-ID inclusion path and its one-byte
+index. The source repository measured 388,398 WU for its plain script on the older `gsr-full` node (`d279905`).
 
 ## What is verified
 
 The script runs RISC Zero's `SuccinctReceipt::verify_integrity` for one statement:
 
 - **Transcript.** Fiat–Shamir runs over padded SHA-256 (`ShaRng` with `OP_SHA256`). It is seeded with the proof
-  system and circuit info. Every seal word is range-checked to be below the BabyBear prime.
+  system and circuit info. Every seal word that encodes a field element is range-checked to be below the BabyBear
+  prime; digest words are not.
 - **Statement.** The output globals must carry the inner control root and the claim digest. `po2` must be 18.
   The code commitment must equal the control ID, and the control ID's inclusion path must lead to the control root.
 - **Constraints.** The recursion circuit's constraint program (`poly_ext`, 12,359 steps, compiled into straight-line
@@ -67,8 +67,9 @@ The script runs RISC Zero's `SuccinctReceipt::verify_integrity` for one statemen
 **Hard-coded:** the recursion circuit (`RECURSION:rev1v1`, its 643 taps and constraint program from
 `fixtures/circuit.json`), `po2` 18, the FRI parameters (50 queries, inverse rate 4, fold 16, final degree 64),
 the `sha-256-padded` hash suite, and the statement: control ID, control root, inner control root and claim digest.
-The claim digest commits to the guest's image ID, its journal, successful exit and no assumptions. Proving another
-statement needs a regenerated script. Conjectured security is about 97 bits, as in stock RISC Zero.
+In RISC Zero the claim digest commits to the guest's image ID, its journal, its exit code and its assumptions; the
+script takes it from `receipt.json` as given. Proving another statement needs a regenerated script. Conjectured
+security is about 97 bits, as in stock RISC Zero.
 
 **Witness:** the seal, the control-ID inclusion path and index, and one DEEP quotient hint per query and tap
 combination.
@@ -89,34 +90,42 @@ gives the whole verifier:
    path and evaluates the constraint program. It then precomputes everything the queries share: powers of the FRI
    mix, combined coefficients, DEEP denominators, FRI round mixes and the final polynomial. It moves these values
    through the altstack into one fixed block.
-2. **Queries** (`Gen.query_body`). The 11,732-byte query body is declared once as a macro. It is called 50 times,
+2. **Queries** (`Gen.query_body`). The 11,398-byte query body is declared once as a macro. It is called 50 times,
    once per query position taken from the transcript. Each call consumes its 15 witness items.
 3. **Field arithmetic** ([`verifier/field.py`](verifier/field.py), [`verifier/packed.py`](verifier/packed.py)).
    A BabyBear⁴ element is one integer with four 96-bit lanes, so an extension multiplication is one `OP_MUL`
    followed by a lane-wise reduction. The generator tracks an upper bound for every value. It inserts a reduction
-   only where a bound would overflow, and it fails if any reduction would run outside its proven range.
+   only where a bound would overflow, and it fails if any reduction would run outside its proven range. The same
+   packing evaluates all taps of a register at once: each coefficient is multiplied by one constant that holds
+   the register's back-step powers in 384-bit blocks, and the blocks of the sum are split off.
 4. **No inversions.** For each query and tap combination, the prover supplies the DEEP quotient `q`. The script
    checks `q · D(x) = tot(x) − U(x)` and range-checks `q`. A wrong hint fails, so the hints need no trust.
 
+Every check ends in one `VERIFY` (fused into `NUMEQUALVERIFY` or `EQUALVERIFY` where Script has one), and each
+has a name in `generate.CHECKS`: `size`, `range`, `po2`, `outputs`,
+`code root`, `control path`, `constraint`, `z4`, `merkle`, `deep`, `fri` and `final`. Tests can disable named
+checks to show which one rejects a bad witness; the verifier disables none.
+
 The generator makes two passes. The first counts how often each value is read. The second turns each value's last
 read into a `ROLL` and pushes recurring large constants only once. Without these two passes, the plain script
-would weigh 456,570 WU and peak at 17,564 stack entries.
+would be 319,733 B and weigh 549,560 WU.
 
 [`verifier/reference.py`](verifier/reference.py) is a pure-Python port of RISC Zero's verifier. It is the
-specification the generator follows, and it computes the DEEP hints.
+specification the generator follows, and it computes the DEEP hints. The script is stricter in two places: it
+accepts only `po2` 18, and only a one-byte control index with exactly eight path digests.
 
 ### Opcodes beyond BIP 440/441
 
 The verifier needs one feature beyond BIP 440 and BIP 441: **reusable macros** (`OP_MACRO` 0xd0 declarations and
-`OP_CALLMACRO` 0xd1 references, from the GSR reusable-macros draft). The plain script declares 14 macros: the query
-body, and field routines for extension multiplication, canonical form, lane spreading and Barrett reduction at
-several widths. Unrolled, the script is 3.36 MB, 21 times its committed size, so it cannot fit in a standard
-transaction without macros. The script uses none of the other opcodes on the `gsr` branch: no `OP_TX`,
-`OP_CHECKSIGFROMSTACK`, `OP_TWEAKADD` or `OP_BYTEREV`.
+`OP_CALLMACRO` 0xd1 references, from the GSR reusable-macros draft). The plain script declares 7 macros: the query
+body, and field routines for extension multiplication, canonical form, lane spreading, Barrett reduction,
+subtraction and splitting packed tap values. Unrolled, the script is 3.38 MB, 23 times the plain script, so it
+cannot fit in a standard transaction without macros. The script uses none of the other opcodes on the `gsr`
+branch: no `OP_TX`, `OP_CHECKSIGFROMSTACK`, `OP_TWEAKADD` or `OP_BYTEREV`.
 
 The executed opcodes are `CAT`, `SUBSTR`, `LEFT`, `AND`, `OR`, `XOR`, `MUL`, `MOD`, `LSHIFT`, `RSHIFT` and `2DIV`,
-which BIP 441 restores, plus `ADD`, `SUB`, `SHA256`, `SIZE`, `EQUAL`, `NUMEQUAL`, `VERIFY`, `IF`/`ENDIF`, the stack
-ops, and `DEPTH` in the anchored variant.
+which BIP 441 restores, plus `ADD`, `SUB`, `SHA256`, `SIZE`, `NUMEQUALVERIFY`, `EQUALVERIFY`, `VERIFY`,
+`IF`/`ENDIF` and the stack ops.
 
 ## Reproduce
 
@@ -137,23 +146,32 @@ python3 tools/run.py
 
 This generates the script and witness, compresses the script with `gsr compress`, and checks that it unrolls
 unchanged. It checks the script with `gsr check`, meters the complete spend, starts a throwaway regtest node with
-Tapleaf 0xC2 active, and funds, accepts and mines the spend. Add `--plain` to skip compression, `--anchor` to add
-`gsr anchor`, or `--no-regtest` to only meter. The report goes to `build/report.json`.
+Tapleaf 0xC2 active, and funds, accepts and mines the spend. Add `--plain` to skip compression, or `--no-regtest`
+to only meter. The report goes to `build/report.json`.
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-The tests take a few seconds. The valid receipt must pass under `bitcoin-util evalscript` with its exact budget,
-and fail with one varop less. These tampered receipts must be rejected by both the reference verifier and the
-script:
+The tests take about half a minute. The valid receipt must pass under `bitcoin-util evalscript` with its exact
+budget, and fail with a budget one varop below what it uses. Each tampered case names the check it targets and must
+be rejected twice: by the verifier, and by the verifier with every other check disabled, where a `VERIFY` must
+fail. So each check rejects its cases on its own:
 
-- ten single-word seal changes: output globals, `po2`, the code commitment, the out-of-domain coefficients, an FRI
-  commitment, the final polynomial, a trace row, a Merkle path, an FRI path, and a non-canonical field encoding;
-- a different claim digest or control root.
+- seal changes: `po2` (`po2`); a word of the inner control root and of the claim digest in the output globals
+  (`outputs`); the code commitment (`code root`); the out-of-domain coefficients (`constraint`); an FRI commitment,
+  a trace row, a Merkle path and an FRI path (`merkle`); the final polynomial (`final`); a non-canonical field
+  encoding (`range`);
+- another statement: the claim digest and the inner control root (`outputs`), the control root (`control path`);
+- the control-ID inclusion proof: a path digest and the index (`control path`); index 256 and a zero-padded index
+  (`size`);
+- a flipped DEEP hint (`deep`, and on its own the FRI layer check, `fri`); a truncated item (`size`).
 
-The script must also reject a flipped DEEP hint and a missing, extra or truncated witness item. Every case runs
-against the plain script and, after `tools/run.py`, also against the compressed one.
+The reference verifier must reject every seal, statement and inclusion-proof case. A missing item must fail on an
+empty stack and an extra item on the final one-item rule. No case targets `z4` (z⁴ must not lie in the base field):
+no change to the proof moves the out-of-domain point there. Cases for the pinned statement run against the plain
+script and, after `tools/run.py`, against the compressed one; the other-statement cases and the single-check
+scripts are plain only.
 
 The meter ([`tools/meter.cpp`](tools/meter.cpp)) exists only because Core does not report stack peaks. It compiles
 the node's own `interpreter.cpp` with two observational hooks: one counts `OP_SHA256`, one records peaks before
@@ -171,8 +189,8 @@ the RISC Zero toolchain (`rzup`). The build takes about 12 minutes and the proof
 A regenerated receipt has the same control ID, control root, inner control root, post state and witness item
 sizes. The guest's image ID (`claim.pre`) depends on how the guest ELF was built, so the claim digest and the seal
 can differ from the pinned ones. The generator reads the statement from `receipt.json`, so the runner and tests
-work on a regenerated fixture unchanged. A receipt regenerated here with toolchain 1.97.0 had a different image ID.
-It passed the reference verifier and the plain script, at the same 390,426 WU.
+work on a regenerated fixture unchanged. A receipt regenerated here with toolchain 1.97.0 had a different image ID
+and passed the reference verifier and the plain script of the time.
 
 ```bash
 git clone https://github.com/risc0/risc0 && cd risc0 && git checkout 1cc70cf05033a79ebc90f07c679cb4bd1cd301b9
@@ -199,21 +217,40 @@ tools/      build.sh, run.py, node.py (Taproot spend, evalscript, regtest), mete
             extract_circuit.py
 tests/      test_verifier.py
 prover/     risc0-v3.0.6.patch
-reports/    measured runs: plain.json, compress.json, anchor.json
+reports/    measured runs: plain.json, compress.json
 ```
+
+## Changes to the generator
+
+The source repository's script and this one differ as follows. Together the changes take the plain script from
+160,600 B to 144,133 B, the compressed one from 91,550 B to 82,592 B, and the default spend from 321,376 WU to
+312,419 WU.
+
+- **Fixed: a malleable control index.** The index item had no size check, and Script arithmetic accepts
+  zero-padded numbers, so anyone relaying the spend could pad it: same txid, new wtxid, more weight. The index is
+  now exactly one byte, which also bounds it below 256.
+- **Packed tap evaluation**, as described above, instead of one multiply-and-add per tap and coefficient.
+- **One Barrett width** (inputs below 2^78) instead of eleven; every width cost the same varops.
+- **Fused opcodes.** `NUMEQUALVERIFY` and `EQUALVERIFY` replace `NUMEQUAL VERIFY` and `EQUAL VERIFY`, and size
+  checks no longer copy the item.
+- **Smaller pieces.** A subtraction macro for the common reduced case, a lane-spreading macro that takes its
+  offset, and a direct push of the byte `0x81` (`OP_1NEGATE` is `OP_SUCCESS` in leaf 0xC2, and the node accepts
+  the direct push).
+- **Named checks** (`generate.CHECKS`), so tests can show which check rejects each case.
 
 ## What was cut from the source repository, and why
 
 The goal was to keep only the verifier, so a reader can follow it in one sitting.
 
 - **Base version.** This repository uses the stock-parameter generator from upstream `risc0-succinct/`. Smaller
-  variants exist. The rollup verifier (`verifier.py` and `verifier_leaf.py`, 172,059 WU for a settlement) and the
-  parametrized generator it uses reach about 169,000 WU for the verifier alone. They get there with different FRI
-  parameters: 18 queries, blowup 16, 28-bit grinding and 26-byte truncated digests. That needs an 883-line patch to
-  RISC Zero with process-wide FRI parameters, a grinding search and a nonstandard hash suite, and the rollup
-  version is also bound to the bridge's journal format. The script's structure is the same in all of them, and
-  the savings come from the parameters. The stock version verifies a receipt from RISC Zero's unmodified
-  recursion circuit with only the hash suite changed, which is the clearer starting point.
+  variants exist. The rollup verifier (`verifier.py` and `verifier_leaf.py`) and the parametrized generator it uses
+  reach about 169,000 WU for the verifier spend alone, after `gsr anchor` and `gsr compress`. They get there with
+  different FRI parameters: 18 queries, blowup 16, 28-bit grinding and 26-byte truncated digests. That needs an
+  883-line patch to RISC Zero, on top of the 1,323-line base patch, with process-wide FRI parameters, a grinding
+  search and a nonstandard hash suite, and the rollup version is also bound to the bridge's journal format. The
+  script's structure is the same in all of them, and most of the savings come from the parameters. The stock
+  version verifies a receipt from RISC Zero's unmodified recursion circuit with only the hash suite changed, which
+  is the clearer starting point.
 - **Covenant mode and the privacy rollup.** `covenant.py`, the `OP_TX` claim binding, the covenant fixture and
   everything under `privacy-rollup/` are not part of verifying a proof.
 - **Recursive Stwo.** This second verifier is a separate Rust workspace with its own fixtures, vendored crates and
@@ -222,7 +259,9 @@ The goal was to keep only the verifier, so a reader can follow it in one sitting
   264 intermediate values. It needs a patched RISC Zero build. Here the reference verifier and the script are
   cross-checked; the native comparison stays in the source repository's `reports/differential.txt`.
 - **Repo-local compressor.** `compress.py`, `check_compression.py` and `compare_deflate.py` are replaced by
-  gsr-tooling's `gsr compress`, `gsr unroll` and `gsr check`.
+  gsr-tooling's `gsr compress`, `gsr unroll` and `gsr check`. `gsr anchor`, which rewrites deep stack reads to count
+  from the stack bottom, is not used: it saves weight, but the script that runs is then no longer the generated one
+  byte for byte, and it takes minutes.
 - **Meter and transaction tooling.** The C++ meter and its stage snapshots and opcode histograms are reduced to
   stack peaks and SHA-256 counts. Core's Python functional-test framework is replaced by about 100 lines of
   standard-library Taproot code. The `bitcoin` submodule is replaced by a pinned commit in `tools/build.sh`.
@@ -231,6 +270,25 @@ The goal was to keep only the verifier, so a reader can follow it in one sitting
   native-oracle test and the `identity_sha256_padded` host API.
 - **Research notes** (`gsr-opcodes.md`, `next-verifiers.md`, sizing and measurement notes) are not needed to run or
   read the verifier.
+
+## Review suggestions not taken
+
+Independent correctness and minimalism reviews proposed these; they were left out on purpose.
+
+- **Horner-form constraint evaluation with an inverse hint.** It saves about 1 kB of compressed script and 14
+  million varops, but adds a 13th setup item and a second identity to check.
+- **Reading the query position inside the query macro.** It shrinks only the plain script; the compressed script
+  does not change.
+- **The plain script as the default, with `gsr` optional.** The default stays `gsr compress`, so the numbers
+  compare with the GSR Groth16 verifier PoC, which uses the same tooling.
+- **Dropping the stack meter.** Stack peaks are one of the reported measurements.
+- **Dropping the control-ID inclusion check.** Both its ends are constants, so it can only reject a malformed
+  witness, at a cost of 257 witness bytes and 8 SHA-256 calls. It stays because RISC Zero's `verify_integrity`
+  checks it.
+- **Pinning the reference verifier's rejections to a check.** Its errors are coarse (`InvalidProof` covers most
+  checks), so the tests compare only its verdicts.
+- **Sharing `compact()` between `tools/node.py` and `verifier/script.py`.** The duplicate keeps `tools/node.py`
+  independent of `verifier/`.
 
 ## License
 

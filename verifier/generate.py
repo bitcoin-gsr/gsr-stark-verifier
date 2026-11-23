@@ -10,10 +10,7 @@ All field values are packed: an extension element is four 96-bit lanes of one in
 values are kept in RISC Zero's Montgomery (R-scaled) form; every check is linear in them, so the R factor is
 carried through instead of being removed.
 """
-import argparse
-import json
 import struct
-from pathlib import Path
 
 import babybear as bb
 import packed as pk
@@ -21,10 +18,10 @@ import reference as ref
 import witness as wit
 from babybear import P
 from field import FN_SPREAD, Field, norm
-from script import Asm, Script, V, assemble, renumber_calls
+from script import Asm, Script, V, assemble
 
-ROOT = Path(__file__).resolve().parents[1]
-FN_QUERY = 200
+FN_SPLIT = 5
+FN_QUERY = 6
 PO2 = 18
 DOMAIN_PO2 = PO2 + 2
 TRACE_TOP = 32
@@ -42,6 +39,9 @@ QUERY_ITEMS = ["accum", "accum_path", "code", "code_path", "data", "data_path", 
 CLAIM_OUT = 16
 SETUP_ITEMS = ["out", "ctrl_index", "ctrl_path", "code_top", "data_top", "accum_top", "check_top", "coeff",
                "fri_top0", "fri_top1", "fri_top2", "final"]
+# Every check the verifier makes ends in one VERIFY, named here.
+CHECKS = ("size", "range", "po2", "outputs", "code root", "control path", "constraint", "z4", "merkle", "deep",
+          "fri", "final")
 
 
 def word_mask(n_words: int, sel) -> int:
@@ -136,21 +136,30 @@ class Rng:
 
 
 class Gen:
-    def __init__(self, statement: Statement, circuit: dict) -> None:
+    def __init__(self, statement: Statement, circuit: dict, disabled: frozenset[str] = frozenset()) -> None:
+        """`disabled`: names from CHECKS whose final VERIFY becomes DROP. Tests use this to show which check
+        rejects a bad witness; the verifier itself disables nothing."""
+        assert disabled <= set(CHECKS)
+        self.disabled = disabled
         self.stmt = statement
         self.circuit = circuit
         self.taps = ref.TapSet(circuit)
         self.layout = wit.Layout(self.taps)
         self.used: dict[int, list | Script] = {}
 
-    # ---- shared emitters (work on any Asm) ----
-    @staticmethod
-    def size_check(a: Asm, v: V, n: int) -> None:
-        a.pick(v)
-        a.raw(assemble(["SIZE", "NIP", n, "NUMEQUAL", "VERIFY"]), 1)
+    def verify(self, check: str, op: str = "") -> list:
+        """`op` followed by VERIFY (fused where Script has the opcode) for check `check`."""
+        assert check in CHECKS
+        if check in self.disabled:
+            return [op, "DROP"] if op else ["DROP"]
+        return [op + "VERIFY"]
 
-    @staticmethod
-    def range_check(a: Asm, v: V, masks: dict) -> None:
+    # ---- shared emitters (work on any Asm) ----
+    def size_check(self, a: Asm, v: V, n: int) -> None:
+        a.roll(v)
+        a.raw(assemble(["SIZE", n, *self.verify("size", "NUMEQUAL")]), 0)
+
+    def range_check(self, a: Asm, v: V, masks: dict) -> None:
         """Every little-endian u32 word of `v` is < P: add 2^32-P to even (resp. odd) words in isolation and
         require no carry into the neighbouring word."""
         a.pick(v)
@@ -167,7 +176,7 @@ class Gen:
         a.op("ADD", 2, V())
         a.pick(masks["me"])
         a.op("AND", 2, V())
-        a.raw(assemble(["OR", 0, "NUMEQUAL", "VERIFY"]), 2)
+        a.raw(assemble(["OR", 0, *self.verify("range", "NUMEQUAL")]), 2)
 
     @staticmethod
     def top_root(a: Asm, top: V, n: int) -> V:
@@ -186,8 +195,7 @@ class Gen:
             level = nxt
         return level[0]
 
-    @staticmethod
-    def merkle(a: Asm, row: V, path: V, levels: int, bits: list[V], top: V, toff: V) -> None:
+    def merkle(self, a: Asm, row: V, path: V, levels: int, bits: list[V], top: V, toff: V) -> None:
         a.pick(row)
         a.op("SHA256", 1, V("cur"))
         for k in range(levels):
@@ -201,7 +209,7 @@ class Gen:
         a.pick(toff)
         a.push(32)
         a.op("SUBSTR", 3, V())
-        a.raw(assemble(["EQUAL", "VERIFY"]), 2)
+        a.raw(assemble(self.verify("merkle", "EQUAL")), 2)
 
     @staticmethod
     def column(a: Asm, x: V, stride: int, i: int, consts: dict) -> V:
@@ -318,11 +326,11 @@ class Gen:
         return tot
 
     # ---- the per-query function body ----
-    def query_body(self, persist: list[V], pv: dict) -> tuple[Script, list[V]]:
+    def query_body(self, persist: list[V], pv: dict) -> Script:
         items = {n: V(n) for n in QUERY_ITEMS}
         pos = V("pos", 1 << 20)
         a = Asm([items[n] for n in reversed(QUERY_ITEMS)] + persist + [pos])
-        f = Field(a, inline=False, used=self.used)
+        f = Field(a, used=self.used)
         taps = self.taps
 
         # position-derived values
@@ -414,9 +422,7 @@ class Gen:
         for c in range(CHECK_COMBO + 1):
             a.pick(hints)
             a.push(16 * c)
-            a.push(16)
-            a.op("SUBSTR", 3, V())
-            qv.append(f.fn(FN_SPREAD, pk.spread_ops(), 1, V("q", 1 << 32, True)))
+            qv.append(f.fn(FN_SPREAD, pk.spread_ops(), 2, V("q", 1 << 32, True)))
         a.drop(hints)
 
         # q_c * D_c(x) == tot_c - U_c(x)
@@ -437,7 +443,7 @@ class Gen:
             e = f.add(e, u, True, True)
             e = f.sub(e, tot[c], True, True)
             f.canon(e)
-            a.raw(assemble([0, "NUMEQUAL", "VERIFY"]), 1)
+            a.raw(assemble([0, *self.verify("deep", "NUMEQUAL")]), 1)
         for v in qv:
             a.roll(v)
         goal = f.reduce(f.sum(qv))
@@ -456,7 +462,7 @@ class Gen:
             a.pick(quot[r])
             a.raw(assemble([15, "SWAP", "SUB", "PICK"]), 1, V("dq"))
             a.pick(gc)
-            a.raw(assemble(["NUMEQUAL", "VERIFY"]), 2)
+            a.raw(assemble(self.verify("fri", "NUMEQUAL")), 2)
             y = f.reduce(f.mul(pv["rmix"][r], s_r[r]))
             lvl, ys, w = cols, y, bb.ROU_REV[4]
             while len(lvl) > 1:
@@ -486,7 +492,7 @@ class Gen:
         fx = f.canon(f.sum(terms))
         f.canon(goal)
         a.roll(fx)
-        a.raw(assemble(["NUMEQUAL", "VERIFY"]), 2)
+        a.raw(assemble(self.verify("final", "NUMEQUAL")), 2)
 
         for name in QUERY_ITEMS:
             assert not a.has(items[name]), name
@@ -494,7 +500,7 @@ class Gen:
         assert a.st[:len(persist)] == persist
         a.s.drop_n(above)
         a.st = list(persist)
-        return a.s, persist
+        return a.s
 
     # ---- setup: transcript, commitments, constraint check, per-proof constants ----
     def generate(self, plan: dict[int, int] | None = None, pool: list[int] | None = None) -> tuple[Script, dict]:
@@ -506,7 +512,7 @@ class Gen:
         s_items = {n: V(n) for n in SETUP_ITEMS}
         base = [v for q in reversed(range(ref.QUERIES)) for v in reversed(q_items[q])]
         m = Asm(base + [s_items[n] for n in reversed(SETUP_ITEMS)], plan)
-        f = Field(m, inline=False, used=self.used, pool=pool)
+        f = Field(m, used=self.used, pool=pool)
 
         # range-check masks
         masks = {}
@@ -545,13 +551,13 @@ class Gen:
         m.push(4 * (OUT_WORDS - 1))
         m.push(4)
         m.op("SUBSTR", 3, V())
-        m.raw(assemble([PO2, "NUMEQUAL", "VERIFY"]), 1)
+        m.raw(assemble([PO2, *self.verify("po2", "NUMEQUAL")]), 1)
         fixed = self.stmt.fixed_out()
         m.pick(out)
         m.push(word_mask(OUT_WORDS, lambda i: i in fixed))
         m.op("AND", 2, V())
         m.push(sum(bb.to_mont(v) << (32 * i) for i, v in fixed.items()))
-        m.raw(assemble(["NUMEQUAL", "VERIFY"]), 2)
+        m.raw(assemble(self.verify("outputs", "NUMEQUAL")), 2)
         out_vals: dict[int, int | V] = dict(fixed)
         for i in range(circuit["output_size"]):
             if i not in fixed:
@@ -573,8 +579,10 @@ class Gen:
             if g == "code":
                 m.pick(root)
                 m.push(self.stmt.control_id)
-                m.raw(assemble(["EQUAL", "VERIFY"]), 2)
+                m.raw(assemble(self.verify("code root", "EQUAL")), 2)
+                # The leaf index is one byte (eight levels), so the size check also bounds it.
                 idx = m.roll(s_items["ctrl_index"])
+                self.size_check(m, idx, 1)
                 path = m.roll(s_items["ctrl_path"])
                 self.size_check(m, path, 32 * 8)
                 cur = m.pick(root)
@@ -587,14 +595,14 @@ class Gen:
                     m.pick(idx)
                     cur = m.raw(assemble([1, "AND", 0, "ADD", "IF", "SWAP", "ENDIF", "CAT", "SHA256"]), 3,
                                 V("cur")).top()
-                    m.roll(idx)
-                    idx = m.op("2DIV", 1, V("idx")).top()
+                    if k < 7:
+                        m.roll(idx)
+                        idx = m.op("2DIV", 1, V("idx")).top()
                 m.drop(path)
-                m.roll(idx)
-                m.raw(assemble([0, "NUMEQUAL", "VERIFY"]), 1)
+                m.drop(idx)
                 m.roll(cur)
                 m.push(self.stmt.control_root)
-                m.raw(assemble(["EQUAL", "VERIFY"]), 2)
+                m.raw(assemble(self.verify("control path", "EQUAL")), 2)
             rng.mix(root)
             if g == "data":
                 mix = [rng.elem() for _ in range(circuit["mix_size"])]
@@ -618,9 +626,7 @@ class Gen:
             for e in range(k):
                 m.pick(chunk)
                 m.push(16 * e)
-                m.push(16)
-                m.op("SUBSTR", 3, V())
-                raw.append(f.fn(FN_SPREAD, pk.spread_ops(), 1, V("coef", P, True)))
+                raw.append(f.fn(FN_SPREAD, pk.spread_ops(), 2, V("coef", P, True)))
             m.drop(chunk)
         m.drop(coeff)
 
@@ -629,18 +635,36 @@ class Gen:
         for _ in range(6):
             zp.append(f.mul(zp[-1], z))
         zr = [bb.R_INV] + [f.reduce(f.mul(zp[j], bb.R_INV)) for j in range(1, 7)]
+        # A register's taps at once: block k (384 bits) of the constant multiplying coefficient j is
+        # back_one^(back_k * j), so the sum of the products holds every tap's value; FN_SPLIT peels them off.
         back_one = bb.ROU_REV[PO2]
+        block = pk.W * pk.LANES
+        self.used[FN_SPLIT] = ["DUP", pk.EXT_MASK4, "AND", "SWAP", block, "RSHIFT"]
         eval_u: list[V] = []
         off = 0
         for reg in taps.regs:
-            coefs = [f.mul(raw[off + j], zr[j]) for j in range(reg["size"])]
-            for back in reg["backs"]:
-                terms = [f.fetch(coefs[0])]
-                for j in range(1, reg["size"]):
-                    c = pow(back_one, back * j, P)
-                    terms.append(f.fetch(coefs[j]) if c == 1 else f.mul(coefs[j], c))
-                eval_u.append(f.sum(terms))
-            off += reg["size"]
+            n, backs = reg["size"], reg["backs"]
+            assert len(backs) == n
+            coefs = [f.mul(raw[off + j], zr[j]) for j in range(n)]
+            off += n
+            if n == 1:
+                eval_u.append(f.fetch(coefs[0]))
+                continue
+            for j in range(n):
+                f.fetch(coefs[j])
+                f.pooled(sum(pow(back_one, b * j, P) << (block * k) for k, b in enumerate(backs)), V("cw"))
+                m.op("MUL", 2, V())
+            m.s.add_n(n)
+            del m.st[-n:]
+            bnd = coefs[0].bound + sum(c.bound for c in coefs[1:]) * P
+            assert bnd < 1 << pk.W
+            m.st.append(V("packed"))
+            for k in range(n - 1):
+                lo, hi = V("u", bnd, True), V("packed")
+                m.call(FN_SPLIT, 1, lo, hi)
+                eval_u.append(lo)
+            m.st[-1] = V("u", bnd, True)
+            eval_u.append(m.st[-1])
 
         result = self.poly_ext(f, eval_u, out_vals, mix, poly_mix)
 
@@ -662,10 +686,10 @@ class Gen:
         zz = f.add(zz, P - 1)
         check = f.canon(f.mul(check, zz, True, True))
         f.canon(result)
-        m.raw(assemble(["NUMEQUAL", "VERIFY"]), 2)
+        m.raw(assemble(self.verify("constraint", "NUMEQUAL")), 2)
         z4 = f.mul(zp[2], zp[2])
         f.canon(z4, consume=False)
-        m.raw(assemble([pk.W, "RSHIFT", "VERIFY"]), 1)
+        m.raw(assemble([pk.W, "RSHIFT", *self.verify("z4")]), 1)
 
         # FRI batching constants
         fri_mix = rng.ext()
@@ -758,7 +782,7 @@ class Gen:
         persist = list(m.st[len(base):])
         m.active = False
 
-        body, _ = self.query_body(persist, pv)
+        body = self.query_body(persist, pv)
         self.used[FN_QUERY] = body
 
         for q in range(ref.QUERIES):
@@ -777,53 +801,40 @@ class Gen:
         m.s.drop_n(len(persist))
         m.s.int(1)
 
-        index = {fid: i for i, fid in enumerate(sorted(self.used))}
-        decls = Script()
-        sizes = {}
+        assert sorted(self.used) == list(range(len(self.used)))
+        # Macro declarations must open the script.
+        script = Script()
         for fid in sorted(self.used):
             body_ops = self.used[fid]
-            code = body_ops if isinstance(body_ops, Script) else assemble(body_ops)
-            decls.macro(renumber_calls(bytes(code.code), index))
-            sizes[fid] = len(code.code)
-        # Macro declarations must open the script.
-        script = Script().extend(decls)
-        script.code += renumber_calls(bytes(m.s.code), index)
-        info = {"functions": {fid: sizes[fid] for fid in sorted(self.used)}, "decl_len": len(decls.code),
-                "query_body_bytes": len(body.code), "persist": len(persist), "accesses": m.accesses,
-                "pool": f.pool_candidates()}
-        return script, info
+            script.macro(bytes((body_ops if isinstance(body_ops, Script) else assemble(body_ops)).code))
+        return script.extend(m.s), {"accesses": m.accesses, "pool": f.pool_candidates()}
 
 
-def generate_script(receipt: dict) -> tuple[Script, dict]:
+def generate_script(receipt: dict, disabled: frozenset[str] = frozenset()) -> bytes:
     """The verifier for `receipt`'s statement. A first pass records how often each value is read and which large
     constants recur; the second pass turns last reads into rolls and pushes recurring constants once."""
-    gen = Gen(Statement(receipt), ref.load_circuit())
+    gen = Gen(Statement(receipt), ref.load_circuit(), disabled)
     first = gen.generate()[1]
-    script, info = gen.generate(first["accesses"], first["pool"])
-    info["pooled"] = len(info.pop("pool"))
-    del info["accesses"]
-    return script, info
+    return bytes(gen.generate(first["accesses"], first["pool"])[0].code)
 
 
 def bb_ext(c) -> tuple:
     return c if isinstance(c, tuple) else bb.e(c)
 
 
-def prover_hints(gen: Gen, receipt: dict, seal: bytes) -> list[bytes]:
+def prover_hints(receipt: dict, seal: bytes) -> list[bytes]:
     """Per-query DEEP quotient hints for a seal the reference verifier accepts."""
-    trace: dict = {}
-    ref.verify_receipt(receipt, seal, trace)
-    return wit.deep_hints(wit.split_seal(seal, gen.layout), trace, gen.taps)
+    return wit.deep_hints(ref.verify_receipt(receipt, seal))
 
 
 def build_witness(gen: Gen, receipt: dict, seal: bytes, hints: list[bytes] | None = None) -> list[bytes]:
     """Witness stack, bottom first; queries deepest (query 0 just below the setup items). `hints` lets tests
     pair any seal (including a rejected one) with chosen hints."""
     if hints is None:
-        hints = prover_hints(gen, receipt, seal)
+        hints = prover_hints(receipt, seal)
     split = wit.split_seal(seal, gen.layout)
     proof = receipt["control_inclusion_proof"]
-    setup = {"out": split["out"], "ctrl_index": int(proof["index"]).to_bytes(4, "little").rstrip(b"\0"),
+    setup = {"out": split["out"], "ctrl_index": bytes([proof["index"]]),
              "ctrl_path": b"".join(bytes.fromhex(d) for d in proof["digests"]),
              "code_top": split["code_top"], "data_top": split["data_top"], "accum_top": split["accum_top"],
              "check_top": split["check_top"], "coeff": split["coeff"], "final": split["final"]}
@@ -836,23 +847,3 @@ def build_witness(gen: Gen, receipt: dict, seal: bytes, hints: list[bytes] | Non
     stack += [setup[n] for n in reversed(SETUP_ITEMS)]
     return stack
 
-
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--receipt", default=str(ROOT / "fixtures/receipt.json"))
-    ap.add_argument("--seal", default=str(ROOT / "fixtures/seal.bin"))
-    ap.add_argument("--out", default=str(ROOT / "build/plain.json"))
-    args = ap.parse_args()
-    receipt = json.loads(Path(args.receipt).read_text())
-    seal = Path(args.seal).read_bytes()
-    script, info = generate_script(receipt)
-    stack = build_witness(Gen(Statement(receipt), ref.load_circuit()), receipt, seal)
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"script": script.code.hex(), "witness": [x.hex() for x in stack], "info": info}))
-    print(json.dumps({"script_bytes": len(script.code), "witness_items": len(stack),
-                      "witness_bytes": sum(map(len, stack)), **info}))
-
-
-if __name__ == "__main__":
-    main()

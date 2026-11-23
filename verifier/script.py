@@ -5,8 +5,8 @@
 """
 
 OPS = {
-    "0": 0x00, "IF": 0x63, "NOTIF": 0x64, "ELSE": 0x67, "ENDIF": 0x68, "VERIFY": 0x69,
-    "TOALTSTACK": 0x6B, "FROMALTSTACK": 0x6C, "2DROP": 0x6D, "2DUP": 0x6E, "DROP": 0x75, "DUP": 0x76, "NIP": 0x77,
+    "IF": 0x63, "ENDIF": 0x68, "VERIFY": 0x69,
+    "TOALTSTACK": 0x6B, "FROMALTSTACK": 0x6C, "2DROP": 0x6D, "DROP": 0x75, "DUP": 0x76,
     "OVER": 0x78, "PICK": 0x79, "ROLL": 0x7A, "ROT": 0x7B, "SWAP": 0x7C, "CAT": 0x7E, "SUBSTR": 0x7F,
     "LEFT": 0x80, "SIZE": 0x82, "AND": 0x84, "OR": 0x85, "XOR": 0x86, "EQUAL": 0x87, "EQUALVERIFY": 0x88,
     "2DIV": 0x8E, "ADD": 0x93, "SUB": 0x94, "MUL": 0x95, "MOD": 0x97, "LSHIFT": 0x98, "RSHIFT": 0x99,
@@ -22,34 +22,7 @@ def compact(n: int) -> bytes:
         return bytes([n])
     if n <= 0xFFFF:
         return b"\xfd" + n.to_bytes(2, "little")
-    if n <= 0xFFFFFFFF:
-        return b"\xfe" + n.to_bytes(4, "little")
-    return b"\xff" + n.to_bytes(8, "little")
-
-
-def instruction_length(code: bytes, i: int) -> int:
-    op = code[i]
-    if op == OPS["CALLMACRO"]:
-        assert code[i + 1] < 253
-        return 2
-    if 1 <= op <= 75:
-        return 1 + op
-    if op in (0x4C, 0x4D, 0x4E):
-        width = {0x4C: 1, 0x4D: 2, 0x4E: 4}[op]
-        return 1 + width + int.from_bytes(code[i + 1:i + 1 + width], "little")
-    return 1
-
-
-def renumber_calls(code: bytes, index: dict[int, int]) -> bytes:
-    """Rewrite every `OP_CALLMACRO <id>` (emitted with the function id) to `OP_CALLMACRO <index[id]>`. Ids and
-    indexes are below 253, so every reference keeps its length."""
-    out, i = bytearray(code), 0
-    while i < len(code):
-        if code[i] == OPS["CALLMACRO"]:
-            assert index[code[i + 1]] < 253
-            out[i + 1] = index[code[i + 1]]
-        i += instruction_length(code, i)
-    return bytes(out)
+    return b"\xfe" + n.to_bytes(4, "little")
 
 
 def num(n: int) -> bytes:
@@ -68,17 +41,14 @@ class Script:
         return self
 
     def data(self, value: bytes) -> "Script":
-        """Minimal push: empty and 1..16 use their dedicated opcodes. The single byte 0x81 would need OP_1NEGATE,
-        which is OP_SUCCESS in leaf 0xC2, so it is built as 0x80 + 1."""
+        """Minimal push: empty and 1..16 use their dedicated opcodes. OP_1NEGATE is OP_SUCCESS in leaf 0xC2, where
+        the single byte 0x81 is pushed directly."""
         n = len(value)
         if n == 0:
             self.code.append(0x00)
             return self
         if n == 1 and 1 <= value[0] <= 16:
             self.code.append(0x50 + value[0])
-            return self
-        if value == b"\x81":
-            self.code += bytes([0x01, 0x80, 0x51, OPS["ADD"]])
             return self
         if n <= 75:
             self.code += bytes([n])
@@ -180,8 +150,8 @@ class Asm:
     def has(self, v: V) -> bool:
         return any(x is v for x in self.st)
 
-    def top(self, k: int = 0) -> V:
-        return self.st[-1 - k]
+    def top(self) -> V:
+        return self.st[-1]
 
     def op(self, name: str, pops: int, *pushes: V) -> "Asm":
         self.s.op(name)
@@ -250,7 +220,7 @@ class Asm:
         self.op("DROP", 1)
 
     def call(self, fid: int, pops: int, *pushes: V) -> "Asm":
-        self.s.callmacro(fid)  # the function id; `renumber_calls` turns it into the declaration index
+        self.s.callmacro(fid)
         if pops:
             del self.st[-pops:]
         self.st.extend(pushes)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build build/node/bin/meter: tools/meter.cpp plus a copy of the node's interpreter.cpp with two observational
 hooks (count OP_SHA256; record stack peaks before Core's own size check), linked against the node's libraries.
-Run after the node build (tools/build-node.sh calls it)."""
+Run after the node build (tools/build.sh calls it)."""
 import subprocess
 from pathlib import Path
 

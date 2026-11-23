@@ -18,22 +18,13 @@ def pack(values: list[int]) -> int:
     return sum(v << (W * i) for i, v in enumerate(values))
 
 
-def unpack(x: int, lanes: int = LANES) -> list[int]:
-    return [(x >> (W * i)) & ((1 << W) - 1) for i in range(lanes)]
-
-
 def lane_mask(bits: int, lanes: int = LANES) -> int:
     return pack([(1 << bits) - 1] * lanes)
 
 
-def canonical(x: int) -> tuple:
-    return tuple(v % P for v in unpack(x))
-
-
 def barrett_bits(bound: int) -> int:
-    bits = max((bound - 1).bit_length(), 36)
-    assert bits <= 78, bits
-    return min(bits + (-bits) % 4, 78)
+    assert (bound - 1).bit_length() <= 78, bound
+    return 78
 
 
 class Barrett:
@@ -54,11 +45,6 @@ class Barrett:
         return ["DUP", self.A, "RSHIFT", self.mask1, "AND", self.m, "MUL", self.b, "RSHIFT", self.mask2, "AND",
                 P, "MUL", "SUB"]
 
-    def emulate(self, x: int) -> int:
-        t = (x >> self.A) & self.mask1
-        q = ((t * self.m) >> self.b) & self.mask2
-        return x - q * P
-
 
 EXT_PRODUCT = 1 << 72
 EXT_K = P * -(-(NBETA_ABS * EXT_PRODUCT) // P)
@@ -73,11 +59,6 @@ def ext_mul_ops() -> list:
             "SWAP", "SUB"] + EXT_BARRETT.ops()
 
 
-def ext_mul_emulate(a: int, b: int) -> int:
-    c = a * b
-    return EXT_BARRETT.emulate((c & EXT_MASK4) + EXT_K4 - NBETA_ABS * (c >> (W * LANES)))
-
-
 CANON_C2 = pack([(1 << 33) - 2 * P] * LANES)
 CANON_C1 = pack([(1 << 32) - P] * LANES)
 LANE_ONES = pack([1] * LANES)
@@ -89,25 +70,11 @@ def canon_ops() -> list:
             "DUP", CANON_C1, "ADD", 32, "RSHIFT", LANE_ONES, "AND", P, "MUL", "SUB"]
 
 
-def canon_emulate(x: int) -> int:
-    x -= ((x + CANON_C2) >> 33 & LANE_ONES) * 2 * P
-    return x - ((x + CANON_C1) >> 32 & LANE_ONES) * P
-
-
 ZERO8 = bytes(8)
 
 
 def spread_ops() -> list:
-    """(s -- packed) for a 16-byte string of four little-endian words: w0 | 0^8 | w1 | 0^8 | w2 | 0^8 | w3."""
-    return ["DUP", 0, 4, "SUBSTR", ZERO8, "CAT", "OVER", 4, 4, "SUBSTR", "CAT", ZERO8, "CAT", "OVER", 8, 4,
-            "SUBSTR", "CAT", ZERO8, "CAT", "SWAP", 12, 4, "SUBSTR", "CAT"]
-
-
-def spread_emulate(s: bytes) -> int:
-    return pack([int.from_bytes(s[4 * k:4 * k + 4], "little") for k in range(4)])
-
-
-def sub_constant(bound: int, ext: bool) -> int:
-    """A lane-wise multiple of P at least `bound`, added before subtracting a value below `bound`."""
-    k = P * -(-bound // P)
-    return pack([k] * LANES) if ext else k
+    """(s off -- packed) for the 16 bytes of s at off, four little-endian words:
+    w0 | 0^8 | w1 | 0^8 | w2 | 0^8 | w3."""
+    return [16, "SUBSTR", "DUP", 0, 4, "SUBSTR", ZERO8, "CAT", "OVER", 4, 4, "SUBSTR", "CAT", ZERO8, "CAT",
+            "OVER", 8, 4, "SUBSTR", "CAT", ZERO8, "CAT", "SWAP", 12, 4, "SUBSTR", "CAT"]
