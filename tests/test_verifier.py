@@ -175,10 +175,9 @@ SCRIPTS = load_scripts()
 
 
 @functools.cache
-def plan(statement: str) -> tuple:
-    """The generator's first pass for RECEIPT with `statement` changes (JSON): read counts and pooled constants."""
-    first = g.Gen(g.Statement({**RECEIPT, **json.loads(statement)}), CIRCUIT).generate()[1]
-    return first["accesses"], first["pool"]
+def plan(statement: str) -> dict[int, int]:
+    """The generator's first pass for RECEIPT with `statement` changes (JSON): read counts."""
+    return g.Gen(g.Statement({**RECEIPT, **json.loads(statement)}), CIRCUIT).generate()[1]
 
 
 @functools.cache
@@ -186,7 +185,7 @@ def only(label: str, statement: str) -> bytes:
     """The plain verifier (for RECEIPT with `statement` changes) with every check but `label` disabled. Disabling
     a check changes no stack access, so the verifier's own first pass plans the second."""
     receipt = {**RECEIPT, **json.loads(statement)}
-    return bytes(g.Gen(g.Statement(receipt), CIRCUIT, LABELS - {label}).generate(*plan(statement))[0].code)
+    return bytes(g.Gen(g.Statement(receipt), CIRCUIT, LABELS - {label}).generate(plan(statement))[0].code)
 
 
 def run(script: bytes, witness: list[bytes], budget: int | None = None) -> dict:

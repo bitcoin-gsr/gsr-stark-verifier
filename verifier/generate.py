@@ -18,11 +18,12 @@ import reference as ref
 import witness as wit
 from babybear import P
 from field import FN_SPREAD, PRODUCT_LIMIT, Field, norm
-from script import Asm, Script, V, assemble
+from script import Asm, Script, V, assemble, sparse_int
 
-FN_SPLIT = 5
-FN_COLUMN = {16: 6, 64: 7}
-FN_QUERY = 8
+FN_SPLIT = 6
+FN_COLUMN = {16: 7, 64: 8}
+FN_QUERY = 9
+FN_TAPS = 10
 PO2 = 18
 DOMAIN_PO2 = PO2 + 2
 TRACE_TOP = wit.TRACE_TOP
@@ -220,7 +221,8 @@ class Gen:
     # ---- constraint evaluation (poly_ext), one straight-line block in the main script ----
     def poly_ext(self, f: Field, eval_u: list, out_vals: dict, mix: list[V], poly_mix: V) -> V:
         block = self.circuit["poly_ext"]["block"]
-        fp: list = []
+        steps = [s for s in block if s[0] not in ("True", "AndEqz", "AndCond")]
+        fp: dict = {}  # values of the steps evaluated so far, each right before its first use
         mx: list = []
         pows = {1: poly_mix}
 
@@ -230,79 +232,74 @@ class Gen:
                 pows[e] = f.mul(powmix(h), powmix(e - h))
             return pows[e]
 
-        def prep(i: int, limit: int) -> None:
-            v = fp[i]
-            if isinstance(v, V) and v.bound > limit:
-                fp[i] = f.reduce(v, consume=False)
-
         def scaled(term, e: int):
             """poly_mix^e * term."""
-            if e == 0:
-                return term
-            if isinstance(term, V) and term.ext and term.bound > pk.MUL_IN_BOUND:
-                term = f.reduce(term, consume=False)
-            return f.mul(powmix(e), term)
+            return f.mul(powmix(e), term) if e else term
 
         def add_tot(tot, term):
             if isinstance(tot, int) and tot == 0:
                 return term
             return f.add(tot, term)
 
-        for step in block:
+        def prep(i: int, limit: int) -> None:
+            v = fp[i]
+            if isinstance(v, V) and v.bound > limit:
+                fp[i] = f.reduce(v, consume=False)
+
+        def compute(step):
             op = step[0]
             if op == "Const":
-                fp.append(norm(step[1]))
-            elif op == "ConstExt":
-                fp.append(norm(tuple(step[1:5])))
-            elif op == "Get":
-                fp.append(eval_u[step[1]])
-            elif op == "GetGlobal":
-                fp.append(out_vals[step[2]] if step[1] == 0 else mix[step[2]])
-            elif op in ("Add", "Sub", "Mul"):
-                x, y = fp[step[1]], fp[step[2]]
-                cx, cy = not isinstance(x, V), not isinstance(y, V)
-                if cx and cy:
-                    fx, fy = bb_ext(x), bb_ext(y)
-                    r = bb.add(fx, fy) if op == "Add" else bb.sub(fx, fy) if op == "Sub" else bb.mul(fx, fy)
-                    fp.append(norm(r))
-                    continue
-                if op == "Add":
-                    fp.append(y if cx and x == 0 else x if cy and y == 0 else f.add(x, y))
-                elif op == "Sub":
-                    fp.append(x if cy and y == 0 else f.sub(x, y))
-                else:
-                    if (cx and x == 0) or (cy and y == 0):
-                        fp.append(0)
-                    elif cx and x == 1:
-                        fp.append(y)
-                    elif cy and y == 1:
-                        fp.append(x)
-                    else:
-                        if isinstance(x, V) and isinstance(y, V) and x.ext and y.ext:
-                            prep(step[1], pk.MUL_IN_BOUND)
-                            prep(step[2], pk.MUL_IN_BOUND)
-                        elif isinstance(x, V) and isinstance(y, V):
-                            if x.bound * y.bound >= PRODUCT_LIMIT:
-                                prep(step[1] if x.bound >= y.bound else step[2], pk.REDUCED)
-                        fp.append(f.mul(fp[step[1]], fp[step[2]]))
-            elif op == "True":
+                return norm(step[1])
+            if op == "ConstExt":
+                return norm(tuple(step[1:5]))
+            if op == "Get":
+                return eval_u[step[1]]
+            if op == "GetGlobal":
+                return out_vals[step[2]] if step[1] == 0 else mix[step[2]]
+            y, x = value(step[2]), value(step[1])
+            cx, cy = not isinstance(x, V), not isinstance(y, V)
+            if cx and cy:
+                fx, fy = bb_ext(x), bb_ext(y)
+                return norm(bb.add(fx, fy) if op == "Add" else bb.sub(fx, fy) if op == "Sub" else bb.mul(fx, fy))
+            if op == "Add":
+                return y if cx and x == 0 else x if cy and y == 0 else f.add(x, y)
+            if op == "Sub":
+                return x if cy and y == 0 else f.sub(x, y)
+            if (cx and x == 0) or (cy and y == 0):
+                return 0
+            if cx and x == 1:
+                return y
+            if cy and y == 1:
+                return x
+            if isinstance(x, V) and isinstance(y, V):
+                limit = pk.EXT_PRODUCT if x.ext and y.ext else PRODUCT_LIMIT
+                while fp[step[1]].bound * fp[step[2]].bound >= limit:
+                    prep(step[1] if fp[step[1]].bound >= fp[step[2]].bound else step[2], pk.REDUCED)
+            return f.mul(fp[step[1]], fp[step[2]])
+
+        def value(i: int):
+            if i not in fp:
+                fp[i] = compute(steps[i])
+            return fp[i]
+
+        for step in block:
+            op = step[0]
+            if op == "True":
                 mx.append((0, 0))
             elif op == "AndEqz":
                 tot, e = mx[step[1]]
-                term = fp[step[2]]
+                term = value(step[2])
                 if not (isinstance(term, int) and term == 0):
                     tot = add_tot(tot, scaled(term, e))
                 mx.append((tot, e + 1))
             elif op == "AndCond":
                 tot, e = mx[step[1]]
                 itot, ie = mx[step[3]]
-                cond = fp[step[2]]
+                cond = value(step[2])
                 if not (isinstance(itot, int) and itot == 0) and not (isinstance(cond, int) and cond == 0):
                     t = itot if (isinstance(cond, int) and cond == 1) else f.mul(cond, itot)
                     tot = add_tot(tot, scaled(t, e))
                 mx.append((tot, e + ie))
-            else:
-                raise ValueError(op)
         tot = mx[self.circuit["poly_ext"]["ret"]][0]
         assert isinstance(tot, V)
         return tot
@@ -462,14 +459,18 @@ class Gen:
             goal = f.reduce(f.mul(lvl[0], pow(16, P - 2, P), True))
             a.drop(row)
 
-        # final polynomial at xf
+        # final polynomial at xf, by Horner's rule in xf^16 on blocks of 16 coefficients
         xfp = [1, xf]
-        for _ in range(FINAL_DEGREE - 2):
+        for _ in range(15):
             xfp.append(f.reduce(f.mul(xfp[-1], xf)))
-        terms = [f.fetch(pv["final"][0])]
-        for k in range(1, FINAL_DEGREE):
-            terms.append(f.mul(pv["final"][k], xfp[k]))
-        fx = f.canon(f.sum(terms))
+        acc = None
+        for j in reversed(range(0, FINAL_DEGREE, 16)):
+            terms = [f.mul(f.reduce(acc), xfp[16], True)] if acc else []
+            terms += [f.fetch(pv["final"][j])]
+            for i in range(1, 16):
+                terms.append(f.mul(pv["final"][j + i], xfp[i]))
+            acc = f.sum(terms)
+        fx = f.canon(acc)
         f.canon(goal)
         a.roll(fx)
         a.raw(assemble(self.verify("final", "NUMEQUAL")), 2)
@@ -483,8 +484,8 @@ class Gen:
         return a.s
 
     # ---- setup: transcript, commitments, constraint check, per-proof constants ----
-    def generate(self, plan: dict[int, int] | None = None, pool: list[int] | None = None) -> tuple[Script, dict]:
-        """Emit the verifier. Pass the `info["accesses"]` of a first call as `plan` to emit liveness-optimized code."""
+    def generate(self, plan: dict[int, int] | None = None) -> tuple[Script, dict[int, int]]:
+        """Emit the verifier; -> (script, read counts). With a first call's counts as `plan`, last reads are rolls."""
         taps, circuit = self.taps, self.circuit
         V.serial = 0
         self.used = {}
@@ -492,7 +493,7 @@ class Gen:
         s_items = {n: V(n) for n in SETUP_ITEMS}
         base = [v for q in reversed(range(ref.QUERIES)) for v in reversed(q_items[q])]
         m = Asm(base + [s_items[n] for n in reversed(SETUP_ITEMS)], plan)
-        f = Field(m, used=self.used, pool=pool)
+        f = Field(m, used=self.used)
 
         # range-check masks
         masks = {}
@@ -604,14 +605,15 @@ class Gen:
 
         # eval_u: coefficient j of a register's polynomial is raw_j * R^-1, evaluated at z * back_one^back
         zp: list = [None, z]
-        for _ in range(6):
+        for _ in range(4):
             zp.append(f.mul(zp[-1], z))
-        zr = [bb.R_INV] + [f.reduce(f.mul(zp[j], bb.R_INV)) for j in range(1, 7)]
+        zr = [bb.R_INV] + [f.reduce(f.mul(zp[j], bb.R_INV)) for j in range(1, 6)]
         # A register's taps at once: block k (384 bits) of the constant multiplying coefficient j is
         # back_one^(back_k * j), so the sum of the products holds every tap's value; FN_SPLIT peels them off.
         back_one = bb.ROU_REV[PO2]
         block = pk.W * pk.LANES
         self.used[FN_SPLIT] = ["DUP", pk.EXT_MASK4, "AND", "SWAP", block, "RSHIFT"]
+        tap_consts: dict[int, int] = {}  # their macro indexes
         eval_u: list[V] = []
         off = 0
         for reg in taps.regs:
@@ -624,7 +626,8 @@ class Gen:
                 continue
             for j in range(n):
                 f.fetch(coefs[j])
-                f.pooled(sum(pow(back_one, b * j, P) << (block * k) for k, b in enumerate(backs)), V("cw"))
+                cw = sum(pow(back_one, b * j, P) << (block * k) for k, b in enumerate(backs))
+                f.fn(tap_consts.setdefault(cw, FN_TAPS + len(tap_consts)), sparse_int(cw), 0, V("cw"))
                 m.op("MUL", 2, V())
             m.s.add_n(n)
             del m.st[-n:]
@@ -725,7 +728,7 @@ class Gen:
             m.pick(rng.p0)
             blob = m.op("CAT", 2, V("posblob")).top()
 
-        # compact everything the queries need into a fixed persistent block
+        # what the queries read
         pv = {"masks": short, "mixpow": mixpow, "cu": cu, "dcoef": dcoef, "rmix": rmix, "final": final_c}
         pv.update({g + "_top": tops[g] for g in ("code", "data", "accum", "check")})
         pv.update({f"fri_top{r}": tops[f"fri_top{r}"] for r in range(FRI_ROUNDS)})
@@ -761,15 +764,14 @@ class Gen:
         for fid in sorted(self.used):
             body_ops = self.used[fid]
             script.macro(bytes((body_ops if isinstance(body_ops, Script) else assemble(body_ops)).code))
-        return script.extend(m.s), {"accesses": m.accesses, "pool": f.pool_candidates()}
+        return script.extend(m.s), m.accesses
 
 
 def generate_script(receipt: dict, disabled: frozenset[str] = frozenset()) -> bytes:
-    """The verifier for `receipt`'s statement. A first pass records how often each value is read and which large
-    constants recur; the second pass turns last reads into rolls and pushes recurring constants once."""
+    """The verifier for `receipt`'s statement. A first pass records how often each value is read; the second pass
+    turns last reads into rolls."""
     gen = Gen(Statement(receipt), ref.load_circuit(), disabled)
-    first = gen.generate()[1]
-    return bytes(gen.generate(first["accesses"], first["pool"])[0].code)
+    return bytes(gen.generate(gen.generate()[1])[0].code)
 
 
 def bb_ext(c) -> tuple:

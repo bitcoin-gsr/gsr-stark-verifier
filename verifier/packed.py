@@ -10,8 +10,7 @@ from babybear import P
 W = 96
 LANES = 4
 NBETA_ABS = 11
-MUL_IN_BOUND = 1 << 36  # ext_mul inputs: products of 4 terms stay below 2**74 per lane
-REDUCED = 4 * P  # Barrett output bound
+REDUCED = 2 * P  # Barrett output bound
 
 
 def pack(values: list[int]) -> int:
@@ -26,7 +25,7 @@ BARRETT_BITS = 78  # Barrett input bound: lanes < 2**78
 
 
 def barrett_ops() -> list:
-    """Lane-wise x -> x - q*P with q = floor-estimate(x / P); needs lanes < 2**78, returns lanes < 4P."""
+    """Lane-wise x -> x - q*P with q = floor-estimate(x / P); needs lanes < 2**78, returns lanes < 2P."""
     a, b = 30, BARRETT_BITS - 30
     m = (1 << BARRETT_BITS) // P
     assert b + m.bit_length() <= W
@@ -34,28 +33,28 @@ def barrett_ops() -> list:
             P, "MUL", "SUB"]
 
 
-EXT_PRODUCT = 1 << 74
-EXT_K = P * -(-(NBETA_ABS * EXT_PRODUCT) // P)
-EXT_K4 = pack([EXT_K] * LANES)
+# ext_mul inputs: the product of the two lane bounds is below EXT_PRODUCT. The product's lane i < 4 is a sum of i + 1
+# terms, and lane i + 4, which is subtracted 11 times from lane i, a sum of 3 - i, so multiple i of P covers it.
+EXT_PRODUCT = (1 << BARRETT_BITS) // 34 - P
+EXT_K = [P * -(-NBETA_ABS * (3 - i) * EXT_PRODUCT // P) for i in range(LANES)]
+assert all(k + (i + 1) * EXT_PRODUCT <= 1 << BARRETT_BITS for i, k in enumerate(EXT_K))
+EXT_K4 = pack(EXT_K)
 EXT_MASK4 = (1 << (W * LANES)) - 1
-assert EXT_K + EXT_PRODUCT <= 1 << BARRETT_BITS
 
 
 def ext_mul_ops() -> list:
-    """(a b -- a*b) for lanes < 2**36; result lanes < 4P."""
+    """(a b -- a*b) for lane bounds with a product below EXT_PRODUCT; result lanes < 2P."""
     return ["MUL", "DUP", EXT_MASK4, "AND", EXT_K4, "ADD", "SWAP", W * LANES, "RSHIFT", NBETA_ABS, "MUL",
             "SUB"] + barrett_ops()
 
 
-CANON_C2 = pack([(1 << 33) - 2 * P] * LANES)
 CANON_C1 = pack([(1 << 32) - P] * LANES)
 LANE_ONES = pack([1] * LANES)
 
 
 def canon_ops() -> list:
-    """(x -- canonical x) for lanes < 4P: subtract 2P where lane >= 2P, then P where lane >= P."""
-    return ["DUP", CANON_C2, "ADD", 33, "RSHIFT", LANE_ONES, "AND", 2 * P, "MUL", "SUB",
-            "DUP", CANON_C1, "ADD", 32, "RSHIFT", LANE_ONES, "AND", P, "MUL", "SUB"]
+    """(x -- canonical x) for lanes < 2P: subtract P where lane >= P."""
+    return ["DUP", CANON_C1, "ADD", 32, "RSHIFT", LANE_ONES, "AND", P, "MUL", "SUB"]
 
 
 ZERO8 = bytes(8)

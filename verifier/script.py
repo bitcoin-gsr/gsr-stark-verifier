@@ -99,6 +99,8 @@ def sparse_int(n: int) -> Script:
     """Script that leaves n on the stack, built from n's nonzero byte runs (a run continues across fewer than six
     zero bytes) with LSHIFT and ADD when that is shorter than pushing n."""
     b = num(n)
+    if len(b) < 8:
+        return Script().int(n)
     runs: list[list[int]] = []
     for i, x in enumerate(b):
         if x and runs and i - runs[-1][1] < 6:

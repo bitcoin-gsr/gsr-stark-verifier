@@ -3,7 +3,7 @@
 This repository verifies one RISC Zero STARK proof inside one Bitcoin transaction. The proof is a RISC Zero v3.0.6
 succinct receipt. The verifier is a Tapleaf 0xC2 script, which runs under the Great Script Restoration (GSR)
 proposals: the BIP 440 varops budget, the opcodes BIP 441 restores, and the reusable-macros draft. The spend weighs
-**302,864 WU**, uses **1,603,300,203 varops** of its 3,028,140,000 budget, is accepted under standard policy and is
+**281,308 WU**, uses **1,553,766,101 varops** of its 2,812,580,000 budget, is accepted under standard policy and is
 mined on regtest.
 
 > **Warning: research code. Do not use it in production.**
@@ -26,14 +26,14 @@ The complete transaction (one input, one output) was metered by Core's interpret
 
 | | plain | `gsr compress` (default) |
 |---|---:|---:|
-| Script | 132,635 B | 73,037 B |
+| Script | 109,178 B | 51,483 B |
 | Witness | 762 items, 227,725 B | same |
-| Transaction weight | 362,462 WU | **302,864 WU** |
-| Varops used / budget | 1,547,505,003 / 3,624,120,000 (43%) | **1,603,300,203** / 3,028,140,000 (53%) |
-| Unrolled script (limit 4,000,000 B) | 3,400,426 B | 3,400,426 B |
-| Macro references visited | 19,103 | 156,264 |
-| Peak stack + altstack entries (limit 32,768) | 2,617 | 2,617 |
-| Peak stack + altstack bytes | 392,197 | 392,197 |
+| Transaction weight | 339,005 WU | **281,308 WU** |
+| Varops used / budget | 1,511,815,901 / 3,389,550,000 (45%) | **1,553,766,101** / 2,812,580,000 (55%) |
+| Unrolled script (limit 4,000,000 B) | 3,265,110 B | 3,265,110 B |
+| Macro references visited | 22,708 | 120,643 |
+| Peak stack + altstack entries (limit 32,768) | 2,253 | 2,253 |
+| Peak stack + altstack bytes | 385,644 | 385,644 |
 | Largest element | 16,384 B | 16,384 B |
 | SHA-256 calls | 4,712 | 4,712 |
 
@@ -90,7 +90,7 @@ gives the whole verifier:
    path and evaluates the constraint program. It then precomputes everything the queries share: powers of the FRI
    mix, combined coefficients, DEEP denominators, FRI round mixes and the final polynomial. The queries read
    these values where setup left them, so every query sees the same fixed block.
-2. **Queries** (`Gen.query_body`). The 10,400-byte query body is declared once as a macro. It is called 50 times,
+2. **Queries** (`Gen.query_body`). The 7,972-byte query body is declared once as a macro. It is called 50 times,
    once per query position taken from the transcript. Each call consumes its 15 witness items.
 3. **Field arithmetic** ([`verifier/field.py`](verifier/field.py), [`verifier/packed.py`](verifier/packed.py)).
    A BabyBear⁴ element is one integer with four 96-bit lanes, so an extension multiplication is one `OP_MUL`
@@ -109,9 +109,7 @@ FRI round, as in `merkle:data` or `fri:2`. There are 61 labels. Tests can disabl
 rejects a bad witness; the verifier disables none.
 
 The generator makes two passes. The first counts how often each value is read. The second turns each value's last
-read into a `ROLL` and pushes recurring large constants only once, each built from its nonzero bytes with
-`LSHIFT` and `ADD` where that is shorter. These constants stay on the stack to the end. Without the second pass,
-the plain script would be 314,297 B and weigh 544,124 WU.
+read into a `ROLL`. Without the second pass, the plain script would be 135,019 B and weigh 364,846 WU.
 
 [`verifier/reference.py`](verifier/reference.py) is a pure-Python port of RISC Zero's verifier. It is the
 specification the generator follows, and it computes the DEEP hints. The script is stricter in three places: it
@@ -121,11 +119,12 @@ point whose fourth power is outside the base field (the chance that an honest pr
 ### Opcodes beyond BIP 440/441
 
 The verifier needs one feature beyond BIP 440 and BIP 441: **reusable macros** (`OP_MACRO` 0xd0 declarations and
-`OP_CALLMACRO` 0xd1 references, from the GSR reusable-macros draft). The plain script declares 9 macros: the query
-body, and routines for extension multiplication, canonical form, Barrett reduction, subtraction, moving four
-words into lanes (three strides) and splitting packed tap values. Unrolled, the script is 3.43 MB, 26 times the
-plain script, so it cannot fit in a standard transaction without macros. The script uses none of the other
-opcodes on the `gsr` branch: no `OP_TX`, `OP_CHECKSIGFROMSTACK`, `OP_TWEAKADD` or `OP_BYTEREV`.
+`OP_CALLMACRO` 0xd1 references, from the GSR reusable-macros draft). The plain script declares 28 macros: the query
+body, routines for extension multiplication, canonical form, Barrett reduction, subtraction (two bounds), moving four
+words into lanes (three strides) and splitting packed tap values, and the 18 constants of the tap evaluation.
+Unrolled, the script is 3.27 MB, 30 times the plain script, so it cannot fit in a standard transaction without
+macros. The script uses none of the other opcodes on the `gsr` branch: no `OP_TX`, `OP_CHECKSIGFROMSTACK`,
+`OP_TWEAKADD` or `OP_BYTEREV`.
 
 The executed opcodes are `CAT`, `SUBSTR`, `LEFT`, `RIGHT`, `AND`, `OR`, `XOR`, `MUL`, `MOD`, `LSHIFT`, `RSHIFT` and
 `2DIV`, which BIP 441 restores, plus `ADD`, `SUB`, `SHA256`, `SIZE`, `NUMEQUALVERIFY`, `EQUALVERIFY`, `VERIFY`,
@@ -236,26 +235,37 @@ reports/    measured runs: plain.json, compress.json
 ## Changes to the generator
 
 The source repository's script and this one differ as follows. Together the changes take the plain script from
-160,600 B to 132,635 B, the compressed one from 91,550 B to 73,037 B, the default spend from 321,376 WU to
-302,864 WU, and its varops from 1,829,034,486 to 1,603,300,203.
+160,600 B to 109,178 B, the compressed one from 91,550 B to 51,483 B, the default spend from 321,376 WU to
+281,308 WU, and its varops from 1,829,034,486 to 1,553,766,101.
 
 - **Fixed: a malleable control index.** The index item had no size check, and Script arithmetic accepts
   zero-padded numbers, so anyone relaying the spend could pad it: same txid, new wtxid, more weight. The index is
   now exactly one byte, which also bounds it below 256.
+- **Constraint steps on demand.** Each arithmetic step of the constraint program is evaluated right before its first
+  use instead of in file order, so its operands are near the top of the stack. Alone this saved 13,187 WU.
 - **Packed tap evaluation**, as described above, instead of one multiply-and-add per tap and coefficient.
 - **Words into lanes with `SUBSTR` and `CAT`** in one macro per stride, instead of a mask and a wide
   multiplication; this alone saves about a tenth of the varops.
 - **One Barrett width** (inputs below 2^78) instead of ten; the per-call varops barely differed.
 - **Fused opcodes.** `NUMEQUALVERIFY` and `EQUALVERIFY` replace `NUMEQUAL VERIFY` and `EQUAL VERIFY`, and size
   checks no longer copy the item.
-- **Smaller pieces.** A subtraction macro for the common reduced case, an extension multiplication without two
-  `SWAP`s, `LEFT` and `RIGHT` where a substring starts or ends at the edge, and a direct push of the byte `0x81`
-  (`OP_1NEGATE` is `OP_SUCCESS` in leaf 0xC2, and the node accepts the direct push).
-- **Constants built from their nonzero bytes.** The pooled constants are pushed once; most are lane-packed and
-  mostly zero bytes, so `LSHIFT` and `ADD` build them in fewer bytes.
-- **Looser bounds.** Extension-multiplication inputs may reach 2^36, the largest power of two the 2^78 Barrett width
-  allows, and scalar products 2^74, so the constraint program needs fewer reductions.
-- **Liveness.** A value moved by its last planned read keeps the plan of the copy it replaces. Before, 58 values
+- **Two subtraction macros**, for small and large subtrahends, and no other subtraction code. They add the same
+  multiple of the prime to every lane, also for scalars.
+- **Smaller pieces.** An extension multiplication without two `SWAP`s, `LEFT` and `RIGHT` where a substring starts or
+  ends at the edge, and a direct push of the byte `0x81` (`OP_1NEGATE` is `OP_SUCCESS` in leaf 0xC2, and the node
+  accepts the direct push).
+- **No constant pool.** Constants are written where they are used: wide ones are mostly zero bytes, so `LSHIFT` and
+  `ADD` build them from their nonzero bytes, and the 18 tap-evaluation constants are macros. Constants
+  picked from a pool sit at a different depth at each use, so they compress badly.
+- **Wider multiplication inputs.** An extension multiplication needs the product of its operand bounds below about
+  2^72.9, with one offset per lane, instead of a limit on each operand. Scalar products may reach 2^74.
+- **Tighter reduction output.** The Barrett output is bounded by 2P instead of 4P (it is at most 1.67P), so the
+  canonical form takes one conditional subtraction instead of two. A reduction made for a product is kept for later
+  uses.
+- **Final polynomial in blocks.** Horner's rule in the 16th power of the point, on blocks of 16 coefficients, needs
+  16 powers instead of 63.
+- **Short range masks for the output globals**, which are 132 bytes, instead of the masks sized for the coefficients.
+- **Liveness.** A value moved by its last planned read keeps the plan of the copy it replaces. Before, 56 values
   were never consumed.
 - **Operand order.** Additions and multiplications fetch the operand nearer the top first.
 - **No altstack copy.** The queries read setup's values in place instead of a compacted copy.
@@ -296,11 +306,15 @@ The goal was to keep only the verifier, so a reader can follow it in one sitting
 
 ## Review suggestions not taken
 
-Independent correctness and minimalism reviews proposed these; they were left out on purpose. Savings were measured
-on the version under review at the time.
+Five rounds of independent correctness and minimalism reviews ran on this repository. The changes made after the
+fifth round (constraint steps on demand, two subtraction macros, no constant pool, the new bounds and the blocked
+final polynomial) pass the tests but were not reviewed again. The suggestions below were left out on purpose.
+Savings were measured on the version under review at the time.
 
 - **Horner-form constraint evaluation with an inverse hint.** It saves about 1 kB of compressed script and 14
   million varops, but adds a 13th setup item and a second identity to check.
+- **Reducing sums of extension products once.** It saves about 91 million varops but adds 239 WU and a third kind of
+  value with its own bound rule, and varops do not bind.
 - **Reading the query position inside the query macro.** It shrinks only the plain script; the compressed script
   does not change.
 - **Cutting trace rows into 16-word chunks before reading words.** It saves about 14 million varops and almost no
