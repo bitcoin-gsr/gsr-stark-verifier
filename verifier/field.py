@@ -5,7 +5,7 @@ from script import Asm, V, num as num_bytes, sparse_int
 
 FN_MUL, FN_CANON, FN_SPREAD, FN_BARRETT, FN_SUB = 0, 1, 2, 3, 4  # macro indexes, in declaration order
 ADD_LIMIT = 1 << 76
-PRODUCT_LIMIT = 1 << 72
+PRODUCT_LIMIT = 1 << 74
 
 
 def norm(c):

@@ -3,7 +3,7 @@
 This repository verifies one RISC Zero STARK proof inside one Bitcoin transaction. The proof is a RISC Zero v3.0.6
 succinct receipt. The verifier is a Tapleaf 0xC2 script, which runs under the Great Script Restoration (GSR)
 proposals: the BIP 440 varops budget, the opcodes BIP 441 restores, and the reusable-macros draft. The spend weighs
-**303,107 WU**, uses **1,612,727,419 varops** of its 3,030,570,000 budget, is accepted under standard policy and is
+**302,864 WU**, uses **1,603,300,203 varops** of its 3,028,140,000 budget, is accepted under standard policy and is
 mined on regtest.
 
 > **Warning: research code. Do not use it in production.**
@@ -26,14 +26,14 @@ The complete transaction (one input, one output) was metered by Core's interpret
 
 | | plain | `gsr compress` (default) |
 |---|---:|---:|
-| Script | 133,075 B | 73,280 B |
+| Script | 132,635 B | 73,037 B |
 | Witness | 762 items, 227,725 B | same |
-| Transaction weight | 362,902 WU | **303,107 WU** |
-| Varops used / budget | 1,556,777,119 / 3,628,520,000 (43%) | **1,612,727,419** / 3,030,570,000 (53%) |
-| Unrolled script (limit 4,000,000 B) | 3,427,757 B | 3,427,757 B |
-| Macro references visited | 19,342 | 156,902 |
-| Peak stack + altstack entries (limit 32,768) | 2,645 | 2,645 |
-| Peak stack + altstack bytes | 392,899 | 392,899 |
+| Transaction weight | 362,462 WU | **302,864 WU** |
+| Varops used / budget | 1,547,505,003 / 3,624,120,000 (43%) | **1,603,300,203** / 3,028,140,000 (53%) |
+| Unrolled script (limit 4,000,000 B) | 3,400,426 B | 3,400,426 B |
+| Macro references visited | 19,103 | 156,264 |
+| Peak stack + altstack entries (limit 32,768) | 2,617 | 2,617 |
+| Peak stack + altstack bytes | 392,197 | 392,197 |
 | Largest element | 16,384 B | 16,384 B |
 | SHA-256 calls | 4,712 | 4,712 |
 
@@ -90,7 +90,7 @@ gives the whole verifier:
    path and evaluates the constraint program. It then precomputes everything the queries share: powers of the FRI
    mix, combined coefficients, DEEP denominators, FRI round mixes and the final polynomial. The queries read
    these values where setup left them, so every query sees the same fixed block.
-2. **Queries** (`Gen.query_body`). The 10,406-byte query body is declared once as a macro. It is called 50 times,
+2. **Queries** (`Gen.query_body`). The 10,400-byte query body is declared once as a macro. It is called 50 times,
    once per query position taken from the transcript. Each call consumes its 15 witness items.
 3. **Field arithmetic** ([`verifier/field.py`](verifier/field.py), [`verifier/packed.py`](verifier/packed.py)).
    A BabyBear⁴ element is one integer with four 96-bit lanes, so an extension multiplication is one `OP_MUL`
@@ -110,8 +110,8 @@ rejects a bad witness; the verifier disables none.
 
 The generator makes two passes. The first counts how often each value is read. The second turns each value's last
 read into a `ROLL` and pushes recurring large constants only once, each built from its nonzero bytes with
-`LSHIFT` and `ADD` where that is shorter. Without these two passes, the plain script would be 314,573 B and weigh
-544,400 WU.
+`LSHIFT` and `ADD` where that is shorter. These constants stay on the stack to the end. Without the second pass,
+the plain script would be 314,297 B and weigh 544,124 WU.
 
 [`verifier/reference.py`](verifier/reference.py) is a pure-Python port of RISC Zero's verifier. It is the
 specification the generator follows, and it computes the DEEP hints. The script is stricter in three places: it
@@ -236,8 +236,8 @@ reports/    measured runs: plain.json, compress.json
 ## Changes to the generator
 
 The source repository's script and this one differ as follows. Together the changes take the plain script from
-160,600 B to 133,075 B, the compressed one from 91,550 B to 73,280 B, the default spend from 321,376 WU to
-303,107 WU, and its varops from 1,829,034,486 to 1,612,727,419.
+160,600 B to 132,635 B, the compressed one from 91,550 B to 73,037 B, the default spend from 321,376 WU to
+302,864 WU, and its varops from 1,829,034,486 to 1,603,300,203.
 
 - **Fixed: a malleable control index.** The index item had no size check, and Script arithmetic accepts
   zero-padded numbers, so anyone relaying the spend could pad it: same txid, new wtxid, more weight. The index is
@@ -253,6 +253,10 @@ The source repository's script and this one differ as follows. Together the chan
   (`OP_1NEGATE` is `OP_SUCCESS` in leaf 0xC2, and the node accepts the direct push).
 - **Constants built from their nonzero bytes.** The pooled constants are pushed once; most are lane-packed and
   mostly zero bytes, so `LSHIFT` and `ADD` build them in fewer bytes.
+- **Looser bounds.** Extension-multiplication inputs may reach 2^36, the largest power of two the 2^78 Barrett width
+  allows, and scalar products 2^74, so the constraint program needs fewer reductions.
+- **Liveness.** A value moved by its last planned read keeps the plan of the copy it replaces. Before, 58 values
+  were never consumed.
 - **Operand order.** Additions and multiplications fetch the operand nearer the top first.
 - **No altstack copy.** The queries read setup's values in place instead of a compacted copy.
 - **Labelled checks**, so tests can show which check rejects each case.
@@ -292,7 +296,8 @@ The goal was to keep only the verifier, so a reader can follow it in one sitting
 
 ## Review suggestions not taken
 
-Independent correctness and minimalism reviews proposed these; they were left out on purpose.
+Independent correctness and minimalism reviews proposed these; they were left out on purpose. Savings were measured
+on the version under review at the time.
 
 - **Horner-form constraint evaluation with an inverse hint.** It saves about 1 kB of compressed script and 14
   million varops, but adds a 13th setup item and a second identity to check.
@@ -304,15 +309,17 @@ Independent correctness and minimalism reviews proposed these; they were left ou
   compare with the GSR Groth16 verifier PoC, which uses the same tooling.
 - **Dropping the stack meter.** Stack peaks are one of the reported measurements.
 - **Dropping the control-ID inclusion check.** Both its ends are constants, so it can only reject a malformed
-  witness, at a cost of 257 witness bytes and 8 SHA-256 calls. It stays because RISC Zero's `verify_integrity`
-  checks it.
+  witness, at a cost of 257 witness bytes and 8 SHA-256 calls. It stays so that the script does what RISC Zero's
+  `verify_integrity` does.
+- **One DEEP hint per query instead of six.** Estimated, not measured, to save about 4,000 WU. Left out to keep the
+  hints per tap combination, as the reference computes them.
 - **Pinning the reference verifier's rejections to a check.** Its errors are coarse (`InvalidProof` covers most
   checks), so the tests compare only its verdicts.
 - **One-lane tests for the DEEP and constraint checks.** The FRI and final checks have them; for these two, a
   change in one lane of the compared value needs intermediate values the reference does not expose. Each is one
   `NUMEQUALVERIFY` on a whole packed value.
-- **Moving the history sections (changes, cuts, these suggestions) out of the README.** They answer what readers
-  coming from the source repository ask first.
+- **Moving the history sections (changes, cuts, these suggestions) out of the README.** The README is meant to
+  say what was cut and why.
 - **Sharing `compact()` between `tools/node.py` and `verifier/script.py`.** The duplicate keeps `tools/node.py`
   independent of `verifier/`.
 

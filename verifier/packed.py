@@ -10,7 +10,7 @@ from babybear import P
 W = 96
 LANES = 4
 NBETA_ABS = 11
-MUL_IN_BOUND = 1 << 35  # ext_mul inputs: products of 4 terms stay below 2**72 per lane
+MUL_IN_BOUND = 1 << 36  # ext_mul inputs: products of 4 terms stay below 2**74 per lane
 REDUCED = 4 * P  # Barrett output bound
 
 
@@ -34,7 +34,7 @@ def barrett_ops() -> list:
             P, "MUL", "SUB"]
 
 
-EXT_PRODUCT = 1 << 72
+EXT_PRODUCT = 1 << 74
 EXT_K = P * -(-(NBETA_ABS * EXT_PRODUCT) // P)
 EXT_K4 = pack([EXT_K] * LANES)
 EXT_MASK4 = (1 << (W * LANES)) - 1
@@ -42,7 +42,7 @@ assert EXT_K + EXT_PRODUCT <= 1 << BARRETT_BITS
 
 
 def ext_mul_ops() -> list:
-    """(a b -- a*b) for lanes < 2**35; result lanes < 4P."""
+    """(a b -- a*b) for lanes < 2**36; result lanes < 4P."""
     return ["MUL", "DUP", EXT_MASK4, "AND", EXT_K4, "ADD", "SWAP", W * LANES, "RSHIFT", NBETA_ABS, "MUL",
             "SUB"] + barrett_ops()
 

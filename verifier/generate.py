@@ -17,7 +17,7 @@ import packed as pk
 import reference as ref
 import witness as wit
 from babybear import P
-from field import FN_SPREAD, Field, norm
+from field import FN_SPREAD, PRODUCT_LIMIT, Field, norm
 from script import Asm, Script, V, assemble
 
 FN_SPLIT = 5
@@ -282,8 +282,8 @@ class Gen:
                             prep(step[1], pk.MUL_IN_BOUND)
                             prep(step[2], pk.MUL_IN_BOUND)
                         elif isinstance(x, V) and isinstance(y, V):
-                            if x.bound * y.bound >= 1 << 95:
-                                prep(step[1] if x.bound >= y.bound else step[2], 1 << 35)
+                            if x.bound * y.bound >= PRODUCT_LIMIT:
+                                prep(step[1] if x.bound >= y.bound else step[2], pk.REDUCED)
                         fp.append(f.mul(fp[step[1]], fp[step[2]]))
             elif op == "True":
                 mx.append((0, 0))
@@ -525,7 +525,7 @@ class Gen:
         # output globals and po2
         out = m.roll(s_items["out"])
         self.size_check(m, out, 4 * OUT_WORDS)
-        self.range_check(m, out, masks, 4 * OUT_WORDS, MASK_LONG)
+        self.range_check(m, out, short, 4 * OUT_WORDS, MASK_SHORT)
         commit_bytes(out)
         m.pick(out)
         m.substr(4 * (OUT_WORDS - 1), 4, V())

@@ -202,8 +202,12 @@ class Asm:
 
     def pick(self, v: V) -> V:
         if self.access(v):
-            V.serial += 1  # the copy a pick would have made, so serials match the planning pass
-            return self._roll(v)
+            # The planned last read moves the value instead of copying it. From here on it stands for the copy the
+            # planning pass made, so it takes that copy's serial and the copy's planned reads.
+            sid = V.serial
+            V.serial += 1
+            self._roll(v).sid = sid
+            return v
         d = self.depth(v)
         c = V(v.tag, v.bound, v.ext)
         if d == 0:
