@@ -1,0 +1,25 @@
+# One trace row's Merkle check, as each query makes it four times: the row hashes up a path of 15 levels to one of
+# the 32 nodes the setup committed to. `pos` is the query position, `top` the 32 committed nodes.
+const LEVELS = 15
+
+fn level(node:32, path, off, pos) -> node:32, off, pos:
+    sibling = path off 32 : SUBSTR
+    bit = pos : 2 MOD
+    l, r = node, sibling
+    if bit:
+        l, r = r, l
+    node = l r : CAT SHA256
+    off = off 32 : ADD
+    pos = pos : 2DIV
+
+in  top:1024 path:480 row pos:<1048576
+out ok
+node = row : SHA256
+off = : 0
+repeat LEVELS:
+    node, off, pos = level(node, path, off, pos)
+drop off
+drop path
+expected = top pos : 32 MUL 32 SUBSTR
+= node expected : EQUALVERIFY
+ok = : 1

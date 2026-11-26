@@ -134,13 +134,17 @@ def assemble(ops: list) -> Script:
 class V:
     """A symbolic stack value. `bound` is an exclusive upper bound on every 96-bit lane (or on the scalar)."""
 
-    __slots__ = ("tag", "bound", "ext", "sid")
+    __slots__ = ("tag", "bound", "ext", "sid", "root")
     serial = 0
 
     def __init__(self, tag: str = "", bound: int = 0, ext: bool = False) -> None:
         self.tag, self.bound, self.ext = tag, bound, ext
         self.sid = V.serial
+        self.root: "V | None" = None  # the value this one is a copy of
         V.serial += 1
+
+    def value(self) -> "V":
+        return self.root or self
 
     def __repr__(self) -> str:
         return f"<{self.tag}>"
@@ -156,6 +160,15 @@ class Asm:
         # pass), the last pick of a value becomes a roll, so dead values leave the stack as early as possible.
         self.accesses: dict[int, int] = {}
         self.plan, self.active = plan, True
+        # Program recording (verifier/program.py): every operation with the values it reads and makes.
+        self.rec: list | None = None
+        self.used: dict = {}
+        self.bodies: set[int] = set()  # macros whose bodies are recorded on their own (the query body)
+
+    def record(self, results: list, reads: int, code: bytes, fid: int | None = None) -> None:
+        if self.rec is not None:
+            self.rec.append((list(results), [v.value() for v in self.st[len(self.st) - reads:]] if reads
+                             else [], bytes(code), fid))
 
     def access(self, v: V) -> bool:
         """Record an access; True when a planned pick is the value's last access."""
@@ -179,12 +192,16 @@ class Asm:
     def op(self, name: str, pops: int, *pushes: V) -> "Asm":
         self.s.op(name)
         assert len(self.st) >= pops, name
+        self.record(pushes, pops, bytes([OPS[name]]))
         if pops:
             del self.st[-pops:]
         self.st.extend(pushes)
         return self
 
-    def raw(self, script: Script, pops: int, *pushes: V) -> "Asm":
+    def raw(self, script: Script, pops: int, *pushes: V, reads: int = 0) -> "Asm":
+        """`reads`: how many items the instructions read, where they leave some of them in place."""
+        reads = max(reads, pops)
+        self.record(self.st[len(self.st) - reads:len(self.st) - pops] + list(pushes), reads, script.code)
         self.s.extend(script)
         if pops:
             del self.st[-pops:]
@@ -193,12 +210,14 @@ class Asm:
 
     def push(self, value, v: V | None = None) -> V:
         v = v or V("k")
+        n = len(self.s.code)
         if isinstance(value, int):
             self.s.int(value)
             if not v.bound:
                 v.bound = value + 1
         else:
             self.s.data(value)
+        self.record([v], 0, self.s.code[n:])
         self.st.append(v)
         return v
 
@@ -212,6 +231,7 @@ class Asm:
             return v
         d = self.depth(v)
         c = V(v.tag, v.bound, v.ext)
+        c.root = v.value()
         if d == 0:
             self.s.op("DUP")
         elif d == 1:
@@ -246,6 +266,26 @@ class Asm:
         self.roll(v)
         self.op("DROP", 1)
 
+    def add_n(self, n: int, out: V) -> V:
+        """Sum of the top n values."""
+        self.record([out], n, bytes([OPS["ADD"]]) * (n - 1))
+        self.s.add_n(n)
+        del self.st[-n:]
+        self.st.append(out)
+        return out
+
+    def drop_n(self, n: int) -> None:
+        if self.rec is not None:
+            self.rec += [("drop", v.value()) for v in self.st[len(self.st) - n:]]
+        self.s.drop_n(n)
+        del self.st[len(self.st) - n:]
+
+    def relabel(self, v: V) -> V:
+        """The top value under a new name and bound (the same item)."""
+        v.root = self.st[-1].value()
+        self.st[-1] = v
+        return v
+
     def substr(self, begin: int, size: int, v: V | None = None) -> "Asm":
         """(s -- s[begin:begin+size]); LEFT when begin is 0."""
         if begin:
@@ -254,6 +294,11 @@ class Asm:
         return self.op("SUBSTR" if begin else "LEFT", 3 if begin else 2, v or V())
 
     def call(self, fid: int, pops: int, *pushes: V) -> "Asm":
+        body = self.used.get(fid)
+        if self.rec is not None and fid in self.bodies:
+            self.rec.append(("call", fid, [v.value() for v in self.st]))
+        elif self.rec is not None:
+            self.record(pushes, pops, body.code if isinstance(body, Script) else assemble(body).code, fid)
         self.s.callmacro(fid)
         if pops:
             del self.st[-pops:]

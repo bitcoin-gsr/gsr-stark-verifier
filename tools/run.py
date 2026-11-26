@@ -19,6 +19,7 @@ Writes build/verifier.json (script + witness) and build/report.json.
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -31,7 +32,7 @@ import node  # noqa: E402
 import reference as ref  # noqa: E402
 
 BUILD = ROOT / "build"
-GSR = BUILD / "tools/bin/gsr"
+GSR = Path(os.environ.get("GSR", BUILD / "tools/bin/gsr"))
 
 
 def gsr(*args: str) -> tuple[str, str]:
@@ -57,6 +58,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--plain", action="store_true", help="measure the uncompressed script")
     ap.add_argument("--no-regtest", action="store_true", help="skip the regtest spend")
+    ap.add_argument("--script", help="a plain script (hex) to use instead of the generator's, such as "
+                    "build/tool-plain.hex from tools/tool_schedule.py")
     args = ap.parse_args()
 
     receipt = json.loads((ROOT / "fixtures/receipt.json").read_text())
@@ -66,7 +69,7 @@ def main() -> None:
     if not GSR.exists() and not args.plain:
         sys.exit("build/tools/bin/gsr is missing: run tools/build.sh, or pass --plain")
 
-    plain = g.generate_script(receipt)
+    plain = bytes.fromhex(Path(args.script).read_text().strip()) if args.script else g.generate_script(receipt)
     witness = g.build_witness(g.Gen(g.Statement(receipt), ref.load_circuit()), receipt, seal)
     BUILD.mkdir(exist_ok=True)
     script, compress_log = (plain, {}) if args.plain else compress(plain)
@@ -79,7 +82,7 @@ def main() -> None:
     tx = node.spend(script, witness)
     m = node.meter(tx)
     report = {
-        "script": "plain" if args.plain else "gsr compress",
+        "script": ("plain" if args.plain else "gsr compress") + (f" of {args.script}" if args.script else ""),
         "plain_script_bytes": len(plain), "script_bytes": len(script),
         "witness_items": len(witness), "witness_bytes": sum(map(len, witness)),
         "gsr_check": check, **{k: v for k, v in m.items() if k != "script_bytes"},

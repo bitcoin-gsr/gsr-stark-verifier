@@ -98,11 +98,7 @@ class Field:
             return items[0]
         b = sum(v.bound for v in items)
         assert b < 1 << 78, b.bit_length()
-        self.a.s.add_n(n)
-        del self.a.st[-n:]
-        out = V("sum", b, any(v.ext for v in items))
-        self.a.st.append(out)
-        return out
+        return self.a.add_n(n, V("sum", b, any(v.ext for v in items)))
 
     def neg_const(self, c):
         return norm(tuple((P - v) % P for v in lanes(c)))

@@ -131,14 +131,16 @@ class Rng:
             a.op("LSHIFT", 2, V())
             a.roll(es[k])
             a.op("ADD", 2, V())
-        a.st[-1] = V("ext", P, True)
-        return a.top()
+        return a.relabel(V("ext", P, True))
 
 
 class Gen:
-    def __init__(self, statement: Statement, circuit: dict, disabled: frozenset[str] = frozenset()) -> None:
+    def __init__(self, statement: Statement, circuit: dict, disabled: frozenset[str] = frozenset(),
+                 record: bool = False) -> None:
         """`disabled`: check labels (see `verify`) whose VERIFY becomes DROP. Tests use this to show which check
-        rejects a bad witness; the verifier itself disables nothing."""
+        rejects a bad witness; the verifier itself disables nothing. `record` keeps the program of named
+        operations (verifier/program.py)."""
+        self.record = record
         self.disabled = disabled
         self.labels: set[str] = set()
         self.stmt = statement
@@ -159,7 +161,7 @@ class Gen:
     # ---- shared emitters (work on any Asm) ----
     def size_check(self, a: Asm, v: V, n: int) -> None:
         a.roll(v)
-        a.raw(assemble(["SIZE", n, *self.verify("size:" + v.tag, "NUMEQUAL")]), 0)
+        a.raw(assemble(["SIZE", n, *self.verify("size:" + v.tag, "NUMEQUAL")]), 0, reads=1)
 
     def range_check(self, a: Asm, v: V, masks: dict, n: int, mask_bytes: int) -> None:
         """Every little-endian u32 word of the `n`-byte `v` is < P: add 2^32-P to even (resp. odd) words in
@@ -308,7 +310,9 @@ class Gen:
     def query_body(self, persist: list[V], pv: dict) -> Script:
         items = {n: V(n) for n in QUERY_ITEMS}
         pos = V("pos", 1 << 20)
-        a = Asm([items[n] for n in reversed(QUERY_ITEMS)] + persist + [pos])
+        init = [items[n] for n in reversed(QUERY_ITEMS)] + persist + [pos]
+        a = Asm(init)
+        a.used, a.rec = self.used, [] if self.record else None
         f = Field(a, used=self.used)
         taps = self.taps
 
@@ -437,7 +441,7 @@ class Gen:
             gc = f.canon(goal)
             cols = [self.column(a, row, 16, i) for i in range(16)]
             a.pick(quot[r])
-            a.raw(assemble([15, "SWAP", "SUB", "PICK"]), 1, V("dq"))
+            a.raw(assemble([15, "SWAP", "SUB", "PICK"]), 1, V("dq"), reads=17)
             a.pick(gc)
             a.raw(assemble(self.verify(f"fri:{r}", "NUMEQUAL")), 2)
             y = f.reduce(f.mul(pv["rmix"][r], s_r[r]))
@@ -479,8 +483,8 @@ class Gen:
             assert not a.has(items[name]), name
         above = len(a.st) - len(persist)
         assert a.st[:len(persist)] == persist
-        a.s.drop_n(above)
-        a.st = list(persist)
+        a.drop_n(above)
+        self.body_program = (a.rec, init)
         return a.s
 
     # ---- setup: transcript, commitments, constraint check, per-proof constants ----
@@ -493,6 +497,7 @@ class Gen:
         s_items = {n: V(n) for n in SETUP_ITEMS}
         base = [v for q in reversed(range(ref.QUERIES)) for v in reversed(q_items[q])]
         m = Asm(base + [s_items[n] for n in reversed(SETUP_ITEMS)], plan)
+        m.used, m.rec, m.bodies = self.used, [] if self.record else None, {FN_QUERY}
         f = Field(m, used=self.used)
 
         # range-check masks
@@ -629,17 +634,14 @@ class Gen:
                 cw = sum(pow(back_one, b * j, P) << (block * k) for k, b in enumerate(backs))
                 f.fn(tap_consts.setdefault(cw, FN_TAPS + len(tap_consts)), sparse_int(cw), 0, V("cw"))
                 m.op("MUL", 2, V())
-            m.s.add_n(n)
-            del m.st[-n:]
+            m.add_n(n, V("packed"))
             bnd = coefs[0].bound + sum(c.bound for c in coefs[1:]) * P
             assert bnd < 1 << pk.W
-            m.st.append(V("packed"))
             for k in range(n - 1):
                 lo, hi = V("u", bnd, True), V("packed")
                 m.call(FN_SPLIT, 1, lo, hi)
                 eval_u.append(lo)
-            m.st[-1] = V("u", bnd, True)
-            eval_u.append(m.st[-1])
+            eval_u.append(m.relabel(V("u", bnd, True)))
 
         result = self.poly_ext(f, eval_u, out_vals, mix, poly_mix)
 
@@ -755,8 +757,9 @@ class Gen:
             assert all(v in block for v in m.st[nb - len(block):nb])
             del m.st[nb - len(block):nb]
         assert m.st == persist
-        m.s.drop_n(len(persist))
-        m.s.int(1)
+        m.drop_n(len(persist))
+        m.push(1, V("ok"))
+        self.program = (m.rec, m.st[0], base + [s_items[n] for n in reversed(SETUP_ITEMS)])
 
         assert sorted(self.used) == list(range(len(self.used)))
         # Macro declarations must open the script.
