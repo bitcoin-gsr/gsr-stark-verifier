@@ -1,0 +1,30 @@
+{
+ "script": "as is of build/tool.hex",
+ "plain_script_bytes": 63632,
+ "script_bytes": 63632,
+ "witness_items": 762,
+ "witness_bytes": 227725,
+ "gsr_check": "well-formed; witness items: 762; 0 errors, 0 warnings, 0 lints",
+ "program_check": "verified",
+ "ok": true,
+ "error": null,
+ "transaction_weight": 293457,
+ "varops_budget": 2934070000,
+ "varops": 1598819669,
+ "unrolled_bytes": 3207586,
+ "macro_references": 131073,
+ "sha256_calls": 4712,
+ "peak_stack_entries": 2318,
+ "peak_stack_bytes": 389886,
+ "peak_element_bytes": 16384,
+ "varops_share_of_budget": 0.5449,
+ "regtest": {
+  "node_version": "/Satoshi:32.99.0/",
+  "weight": 293457,
+  "mempool_allowed": true,
+  "reject_reason": null,
+  "txid": "21199400b7b9c1dca54cd6e1551390afe868dd5b0d5b770e438efdae9099a44c",
+  "mined": true,
+  "height": 534
+ }
+}

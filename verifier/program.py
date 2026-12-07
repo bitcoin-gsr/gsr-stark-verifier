@@ -1,7 +1,8 @@
-"""The verifier as a program of named operations, in the notation of gsr-tooling's `gsr schedule` and `gsr build`.
+"""The verifier as a source for gsr-tooling's `gsr build`, in which every operation names the values it reads and makes.
 
-`Gen(..., record=True).generate()` records every operation with the values it reads and makes; `program()` writes
-them out, the query body once per query, so that `gsr schedule --verify` can check the generated script against it.
+`Gen(..., record=True).generate()` records the operations; `source()` writes them out, the query body as a `sub`
+that the main code calls once per query. `gsr build --program` expands the source into the program that
+`gsr schedule --verify` checks the generated script against, and `gsr build` alone compiles the source itself.
 """
 import re
 
@@ -32,68 +33,53 @@ def tokens(code: bytes) -> list[str]:
 
 
 class Names:
+    """Value names: the value's tag and a serial number, unique within one scope."""
     def __init__(self) -> None:
         self.names: dict[int, str] = {}
-        self.keep: list[V] = []
+        self.keep: list[V] = []  # the named values, so that their ids stay theirs
 
-    def __call__(self, v: V, suffix: str = "") -> str:
+    def __call__(self, v: V) -> str:
         v = v.value()
         if id(v) not in self.names:
             self.keep.append(v)
             tag = re.sub(r"[^A-Za-z0-9]", "", v.tag) or "v"
-            self.names[id(v)] = f"{tag if tag[0].isalpha() else 'v' + tag}_{len(self.names)}{suffix}"
+            self.names[id(v)] = f"{tag if tag[0].isalpha() else 'v' + tag}_{len(self.names)}"
         return self.names[id(v)]
 
-    def rename(self, v: V, new: str) -> str:
-        self.names[id(v.value())] = new
-        return new
 
-
-def write(entry: tuple, name: "Names", suffix: str) -> str:
+def write(entry: tuple, name: Names) -> str:
+    """One recorded operation as a line: `results = operands : instructions`, `raw` where the check cannot look in."""
     results, operands, code = entry[:3]
-    ops = [name(v, suffix) for v in operands]
-    res = [name(v, suffix) for v in results]
-    if OPAQUE & set(tokens(code)):
+    ops, res, ins = [name(v) for v in operands], [name(v) for v in results], tokens(code)
+    if code == bytes([OPS["DROP"]]) and not results:
+        return f"drop {ops[0]}"
+    raw = "raw " if OPAQUE & set(ins) else ""
+    if raw:
         # A raw line consumes its operands: an item it leaves in place comes back as a new value.
         for i, v in enumerate(results):
             if res[i] in ops:
-                res[i] = name.rename(v, res[i] + "r")
-    return line(res, ops, code)
+                res[i] = name.names[id(v.value())] = res[i] + "r"
+    return f"{raw}{''.join(r + ' ' for r in res)}= {' '.join(ops + [':'] + ins)}"
 
 
-def line(results: list[str], operands: list[str], code: bytes) -> str:
-    ins = tokens(code)
-    raw = "raw " if OPAQUE & set(ins) else ""
-    ins = " ".join(ins)
-    if code == bytes([OPS["DROP"]]) and not results:
-        return f"drop {operands[0]}"
-    return f"{raw}{' '.join(results)} = {' '.join(operands)} : {ins}".lstrip() if results else \
-        f"{raw}= {' '.join(operands)} : {ins}"
-
-
-def program(gen) -> str:
+def source(gen) -> str:
+    """The verifier as a `gsr build` source: the query body as a `sub`, which the main code calls once per query."""
     rec, ok, init = gen.program
     body, body_init = gen.body_program
-    name = Names()
-    out = ["in " + " ".join(name(v) for v in init), f"out {name(ok)}"]
-    q = 0
+    name, local = Names(), Names()
+    read = {id(v.value()) for e in body if e[0] != "drop" for v in e[1]}
+    takes = [k for k, v in enumerate(body_init) if id(v.value()) in read]  # a sub reads every value it takes
+    out = ["in " + " ".join(name(v) for v in init), f"out {name(ok)}", "",
+           f"sub query({', '.join(local(body_init[k]) for k in takes)}):"]
+    for e in body:
+        out.append("    " + (f"drop {local(e[1])}" if e[0] == "drop" else write(e, local)))
+    out.append("")
     for entry in rec:
         if entry[0] == "drop":
             out.append(f"drop {name(entry[1])}")
         elif entry[0] == "call":
-            out.append(f"# query {q}")
-            stack = entry[2]
-            # The body starts on the top len(body_init) items of the stack at the call.
-            local = Names()
-            for v, w in zip(body_init, stack[len(stack) - len(body_init):]):
-                local.names[id(v.value())] = name(w)
-                local.keep.append(v)
-            for e in body:
-                if e[0] == "drop":
-                    out.append(f"drop {local(e[1], f'q{q}')}")
-                else:
-                    out.append(write(e, local, f"q{q}"))
-            q += 1
+            at = entry[2][len(entry[2]) - len(body_init):]
+            out.append(f"query({', '.join(name(at[k]) for k in takes)})")
         else:
-            out.append(write(entry, name, ""))
+            out.append(write(entry, name))
     return "\n".join(out) + "\n"

@@ -47,6 +47,35 @@ The 762 witness items are 12 setup items and 15 items for each of the 50 queries
 222,668-byte seal, 4,800 bytes of DEEP quotient hints, the 256-byte control-ID inclusion path and its one-byte
 index. The source repository measured 388,398 WU for its plain script on the older `gsr-full` node (`d279905`).
 
+### The same verifier from `gsr build`
+
+The generator also writes its program as a source for gsr-tooling's `gsr build`
+([`verifier/program.py`](verifier/program.py)). The source lists every operation with the values it reads and
+makes. The hand-written field and hash code stays as single operations, and the query body is a `sub` that the
+main code calls 50 times. `gsr build` then does the rest itself: it chooses the stack code around those
+operations, compresses the leaf and verifies it. Every row below was verified, metered and mined:
+
+| | Script | Spend | Varops |
+|---|---:|---:|---:|
+| This generator, `gsr compress` | 51,483 B | **281,308 WU** | 1,553,766,101 |
+| `gsr build` (shared sub, the default) | 63,632 B | 293,457 WU | 1,598,819,669 |
+| `gsr build --subs placed` | 68,074 B | 297,901 WU | 1,491,446,679 |
+| `gsr build --cost varops` | 68,553 B | 298,380 WU | 1,488,788,359 |
+
+- **Unrolled size:** the tool's unrolled script is smaller, 3,207,586 B against 3,265,110 B.
+- **Compression:** its stack code varies more from one place to the next, so it compresses to 12,149 B more.
+  `gsr compress` gives the same two sizes from the fully unrolled scripts, so the difference is in the scheduling,
+  not the compressor.
+- **Varops:** the spend uses 55% of its varops budget, so its weight is set by its bytes. The placed calls save
+  varops, but that does not lower the weight.
+- **Build time:** a build takes 6 minutes, or 27 with `--cost varops`.
+
+So the generator stays the default, and the tooling checks it. `tools/run.py` expands the source with
+`gsr build --program` and runs `gsr schedule --verify` on the final script against that program. This proves that
+the script applies exactly the generator's operations to the same values. Two things are trusted rather than
+checked: what the `raw` lines do, which are the Merkle steps (`IF SWAP ENDIF CAT SHA256`) and the FRI fold's
+computed `PICK`, and what each operation computes. The tests and the reference verifier cover those.
+
 ## What is verified
 
 The script runs RISC Zero's `SuccinctReceipt::verify_integrity` for one statement:
@@ -140,7 +169,7 @@ tools/build.sh
 ```
 
 This builds the pinned node (`bitcoind`, `bitcoin-cli`, `bitcoin-util`), the stack meter and the `gsr` CLI from
-[bitcoin-gsr/gsr-tooling](https://github.com/bitcoin-gsr/gsr-tooling) at `6bafd3b`, all into `build/`. Set
+[bitcoin-gsr/gsr-tooling](https://github.com/bitcoin-gsr/gsr-tooling) at `3270914`, all into `build/`. Set
 `GSR_NODE_REPO` or `GSR_TOOLING_REPO` to clone from a local mirror.
 
 ```bash
@@ -148,9 +177,19 @@ python3 tools/run.py
 ```
 
 This generates the script and witness, compresses the script with `gsr compress`, and checks that it unrolls
-unchanged. It checks the script with `gsr check`, meters the complete spend, starts a throwaway regtest node with
-Tapleaf 0xC2 active, and funds, accepts and mines the spend. Add `--plain` to skip compression, or `--no-regtest`
-to only meter. The report goes to `build/report.json`.
+unchanged. It checks the script with `gsr check`, and checks with `gsr schedule --verify` that it computes the
+program in `build/verifier.gsr`. It then meters the complete spend, starts a throwaway regtest node with Tapleaf
+0xC2 active, and funds, accepts and mines the spend. Add `--plain` to skip compression, or `--no-regtest` to only
+meter. The report goes to `build/report.json`. To spend the script that `gsr build` compiles from the same source
+instead:
+
+```bash
+build/tools/bin/gsr build build/verifier.gsr -o build/tool.hex
+```
+
+```bash
+python3 tools/run.py --script build/tool.hex --as-is
+```
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -224,12 +263,12 @@ RISC0_SKIP_METAL=1 GSR_FIXTURE_DIR=$PWD/../gsr-stark-verifier-poc/fixtures cargo
 ```
 fixtures/   receipt.json, seal.bin (the pinned receipt); circuit.json (recursion circuit taps and constraints)
 verifier/   generate.py (script + witness), script.py (assembler), field.py, packed.py, babybear.py,
-            reference.py (Python verifier), witness.py (seal split, DEEP hints)
+            reference.py (Python verifier), witness.py (seal split, DEEP hints), program.py (gsr build source)
 tools/      build.sh, run.py, node.py (Taproot spend, evalscript, regtest), meter.cpp, build_meter.py,
             extract_circuit.py
 tests/      test_verifier.py
 prover/     risc0-v3.0.6.patch
-reports/    measured runs: plain.json, compress.json
+reports/    measured runs: plain.json, compress.json, gsr-build.json
 ```
 
 ## Changes to the generator

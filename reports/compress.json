@@ -5,6 +5,7 @@
  "witness_items": 762,
  "witness_bytes": 227725,
  "gsr_check": "well-formed; witness items: 762; 0 errors, 0 warnings, 0 lints",
+ "program_check": "verified",
  "ok": true,
  "error": null,
  "transaction_weight": 281308,
@@ -23,9 +24,10 @@
   "declarations": 452,
   "decl_len": 10103,
   "unrolling_charge": 268951384,
+  "weight": null,
   "start": "inline",
   "min_saving": 1,
-  "seconds": 57.8
+  "seconds": 3.1
  },
  "regtest": {
   "node_version": "/Satoshi:32.99.0/",
