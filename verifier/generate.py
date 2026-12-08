@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Generate the Tapleaf 0xC2 verifier for a RISC Zero v3.0.6 succinct receipt under the padded SHA-256 suite.
+"""Generate the Tapleaf 0xC2 verifier for a RISC Zero v3.0.6 succinct receipt under the `sha-256-padded-t26` suite
+and the FRI parameters in reference.py.
 
 The script is specialized to the recursion circuit (RECURSION:rev1v1, po2 18) and to one statement: the
 control ID (code root), the control root it must be a leaf of, the inner control root and the claim digest in the
@@ -25,11 +26,12 @@ FN_COLUMN = {16: 7, 64: 8}
 FN_QUERY = 9
 FN_TAPS = 10
 PO2 = 18
-DOMAIN_PO2 = PO2 + 2
-TRACE_TOP = wit.TRACE_TOP
+DOMAIN_PO2 = PO2 + ref.LOG_INV_RATE
+D = ref.DIGEST
+TOP = wit.TOP
 TRACE_LEVELS = wit.TRACE_LEVELS
 FRI_ROUNDS = 3
-FRI_DOMAIN_PO2 = [16, 12, 8]
+FRI_DOMAIN_PO2 = [DOMAIN_PO2 - 4 * r for r in (1, 2, 3)]
 FRI_LEVELS = wit.FRI_LEVELS
 FINAL_DEGREE = 64
 OUT_WORDS = 33
@@ -40,10 +42,10 @@ QUERY_ITEMS = ["accum", "accum_path", "code", "code_path", "data", "data_path", 
                "hints", "fri0", "fri0_path", "fri1", "fri1_path", "fri2", "fri2_path"]
 CLAIM_OUT = 16
 SETUP_ITEMS = ["out", "ctrl_index", "ctrl_path", "code_top", "data_top", "accum_top", "check_top", "coeff",
-               "fri_top0", "fri_top1", "fri_top2", "final"]
+               "fri_top0", "fri_top1", "fri_top2", "final", "pow_nonce"]
 # The kinds of check the verifier makes; each check ends in one VERIFY (see Gen.verify).
 CHECKS = ("size", "range", "po2", "outputs", "code root", "control path", "constraint", "z4", "merkle", "deep",
-          "fri", "final")
+          "fri", "final", "pow")
 
 
 def word_mask(n_words: int, sel) -> int:
@@ -55,11 +57,11 @@ class Statement:
     it must be a leaf of, the inner control root and the claim digest in the output globals."""
 
     def __init__(self, receipt: dict) -> None:
-        self.control_id = bytes.fromhex(receipt["control_id"])
-        self.control_root = bytes.fromhex(receipt["control_root"])
+        self.control_id = bytes.fromhex(receipt["control_id"])[:D]
+        self.control_root = bytes.fromhex(receipt["control_root"])[:D]
         self.inner_control_root = bytes.fromhex(receipt["inner_control_root"])
         self.claim_digest = bytes.fromhex(receipt["claim_digest"])
-        if receipt["hashfn"] != "sha-256-padded" or receipt["circuit_info"] != "RECURSION:rev1v1":
+        if receipt["hashfn"] != ref.HASHFN or receipt["circuit_info"] != "RECURSION:rev1v1":
             raise ValueError("unsupported receipt parameters")
 
     def fixed_out(self) -> dict[int, int]:
@@ -91,11 +93,12 @@ class Rng:
         self.p1 = a.op("CAT", 2, V()).op("SHA256", 1, V("pool1")).top()
         self.p0, self.used = p0, 0
 
-    def mix(self, digest: V) -> None:
+    def mix(self, digest: V, size: int = D) -> None:
+        """pool0 ^= the `size`-byte `digest` zero-padded to 32 bytes, then step."""
         a = self.a
         a.roll(self.p0)
         a.roll(digest)
-        a.push(b"\x01")
+        a.push(bytes(32 - size) + b"\x01")
         a.op("CAT", 2, V()).op("XOR", 2, V())
         a.push(32)
         self.p0 = a.op("LEFT", 2, V("pool0")).top()
@@ -185,31 +188,38 @@ class Gen:
         a.raw(assemble(["OR", 0, *self.verify("range:" + v.tag, "NUMEQUAL")]), 2)
 
     @staticmethod
+    def digest(a: Asm, tag: str = "h") -> V:
+        """(data -- its commitment digest): the first D bytes of its SHA-256."""
+        return a.op("SHA256", 1, V()).substr(0, D, V(tag)).top()
+
+    @staticmethod
     def top_root(a: Asm, top: V, n: int) -> V:
         level = []
         for i in range(n // 2):
             a.pick(top)
-            level.append(a.substr(64 * i, 64, V()).op("SHA256", 1, V("h")).top())
+            a.substr(2 * D * i, 2 * D, V())
+            level.append(Gen.digest(a))
         while len(level) > 1:
             nxt = []
             for j in range(0, len(level), 2):
                 a.roll(level[j])
                 a.roll(level[j + 1])
-                nxt.append(a.op("CAT", 2, V()).op("SHA256", 1, V("h")).top())
+                a.op("CAT", 2, V())
+                nxt.append(Gen.digest(a))
             level = nxt
         return level[0]
 
     def merkle(self, a: Asm, row: V, path: V, levels: int, bits: list[V], top: V, toff: V) -> None:
         a.pick(row)
-        a.op("SHA256", 1, V("cur"))
+        self.digest(a, "cur")
         for k in range(levels):
             a.pick(path)
-            a.substr(32 * k, 32, V())
+            a.substr(D * k, D, V())
             a.pick(bits[k])
-            a.raw(assemble(["IF", "SWAP", "ENDIF", "CAT", "SHA256"]), 3, V("cur"))
+            a.raw(assemble(["IF", "SWAP", "ENDIF", "CAT", "SHA256", D, "LEFT"]), 3, V("cur"))
         a.pick(top)
         a.pick(toff)
-        a.push(32)
+        a.push(D)
         a.op("SUBSTR", 3, V())
         a.raw(assemble(self.verify("merkle:" + row.tag, "EQUAL")), 2)
 
@@ -309,7 +319,7 @@ class Gen:
     # ---- the per-query function body ----
     def query_body(self, persist: list[V], pv: dict) -> Script:
         items = {n: V(n) for n in QUERY_ITEMS}
-        pos = V("pos", 1 << 20)
+        pos = V("pos", 1 << DOMAIN_PO2)
         init = [items[n] for n in reversed(QUERY_ITEMS)] + persist + [pos]
         a = Asm(init)
         a.used, a.rec = self.used, [] if self.record else None
@@ -325,24 +335,28 @@ class Gen:
             bits.append(b)
         a.op("DROP", 1)
 
-        def derived(ops: list, tag: str, bnd: int = 1 << 20) -> V:
+        def derived(ops: list, tag: str, bnd: int = 1 << DOMAIN_PO2) -> V:
             a.pick(pos)
             a.raw(assemble(ops), 1, V(tag, bnd))
             return a.top()
 
-        toff = derived([10, "RSHIFT", 992, "AND"], "toff")
-        fri_toff = [derived([6, "RSHIFT", 992, "AND"], "t0"), derived([2, "RSHIFT", 992, "AND"], "t1"),
-                    derived([4, "MUL", 992, "AND"], "t2")]
-        quot = [derived([16, "RSHIFT"], "q0"), derived([12, "RSHIFT", 15, "AND"], "q1"),
-                derived([8, "RSHIFT", 15, "AND"], "q2")]
-        nib = [derived([4, "MUL", 60, "AND"], "n0")]
-        nib += [derived([4 * k - 2, "RSHIFT", 60, "AND"], f"n{k}") for k in range(1, 5)]
+        # byte offsets of the top-layer nodes above the rows, and each FRI row's queried column
+        toff = derived([TRACE_LEVELS, "RSHIFT", D, "MUL"], "toff")
+        fri_toff = [derived([FRI_LEVELS[r], "RSHIFT", TOP - 1, "AND", D, "MUL"], f"t{r}") for r in range(FRI_ROUNDS)]
+        quot = [derived([FRI_DOMAIN_PO2[0], "RSHIFT"], "q0")]
+        quot += [derived([FRI_DOMAIN_PO2[r], "RSHIFT", 15, "AND"], f"q{r}") for r in (1, 2)]
+        # 4 * pos's low two bits, then 4 * each nibble above them: every domain here has 4k + 2 bits
+        nib = [derived([4, "MUL", 12, "AND"], "n0"), derived([60, "AND"], "n1")]
+        nib += [derived([4 * k - 4, "RSHIFT", 60, "AND"], f"n{k}") for k in range(2, DOMAIN_PO2 // 4 + 1)]
         a.drop(pos)
 
-        def power(base: int, windows: int, tag: str) -> V:
+        def power(base: int, bits: int, tag: str) -> V:
+            """base^(pos mod 2^bits): the product of one table entry for each of `nib`'s digits below `bits`."""
+            assert bits % 4 == 2
             acc: V | None = None
-            for k in range(windows):
-                table = b"".join(struct.pack("<I", pow(base, v << (4 * k), P)) for v in range(16))
+            for k in range(bits // 4 + 1):
+                shift = 4 * k - 2 if k else 0
+                table = b"".join(struct.pack("<I", pow(base, v << shift, P)) for v in range(16 if k else 4))
                 a.push(table)
                 a.pick(nib[k])
                 a.push(4)
@@ -353,9 +367,9 @@ class Gen:
             assert acc is not None
             return acc
 
-        x = power(bb.ROU_FWD[DOMAIN_PO2], 5, "x")
-        s_r = [power(bb.ROU_REV[FRI_DOMAIN_PO2[r] + 4], [4, 3, 2][r], f"s{r}") for r in range(FRI_ROUNDS)]
-        xf = power(bb.ROU_FWD[FRI_DOMAIN_PO2[-1]], 2, "xf")
+        x = power(bb.ROU_FWD[DOMAIN_PO2], DOMAIN_PO2, "x")
+        s_r = [power(bb.ROU_REV[FRI_DOMAIN_PO2[r] + 4], FRI_DOMAIN_PO2[r], f"s{r}") for r in range(FRI_ROUNDS)]
+        xf = power(bb.ROU_FWD[FRI_DOMAIN_PO2[-1]], FRI_DOMAIN_PO2[-1], "xf")
         for v in nib:
             a.drop(v)
 
@@ -366,7 +380,7 @@ class Gen:
             self.size_check(a, row, 4 * self.layout.rows[g])
             self.range_check(a, row, pv["masks"], 4 * self.layout.rows[g], MASK_SHORT)
             path = a.roll(items[g + "_path"])
-            self.size_check(a, path, 32 * TRACE_LEVELS)
+            self.size_check(a, path, D * TRACE_LEVELS)
             self.merkle(a, row, path, TRACE_LEVELS, bits, pv[g + "_top"], toff)
             a.drop(path)
             rows[g] = row
@@ -435,7 +449,7 @@ class Gen:
             self.size_check(a, row, 256)
             self.range_check(a, row, pv["masks"], 256, MASK_SHORT)
             path = a.roll(items[f"fri{r}_path"])
-            self.size_check(a, path, 32 * FRI_LEVELS[r])
+            self.size_check(a, path, D * FRI_LEVELS[r])
             self.merkle(a, row, path, FRI_LEVELS[r], bits, pv[f"fri_top{r}"], fri_toff[r])
             a.drop(path)
             gc = f.canon(goal)
@@ -520,13 +534,13 @@ class Gen:
 
         rng_host = ref.Rng()
         for info in (ref.PROOF_SYSTEM_INFO, circuit["circuit_info"].encode()):
-            h = ref.sha(ref.words_bytes([bb.to_mont(b) for b in info] + [0] * (16 - len(info))))
+            h = ref.h(ref.words_bytes([bb.to_mont(b) for b in info] + [0] * (16 - len(info))))
             rng_host.mix(h)
         rng = Rng(m, rng_host.pool0, rng_host.pool1)
 
         def commit_bytes(v: V) -> None:
             m.pick(v)
-            rng.mix(m.op("SHA256", 1, V("d")).top())
+            rng.mix(self.digest(m, "d"))
 
         # output globals and po2
         out = m.roll(s_items["out"])
@@ -555,8 +569,8 @@ class Gen:
         tops = {}
         for g in ("code", "data", "accum", "check"):
             t = m.roll(s_items[g + "_top"])
-            self.size_check(m, t, 32 * TRACE_TOP)
-            root = self.top_root(m, t, TRACE_TOP)
+            self.size_check(m, t, D * TOP)
+            root = self.top_root(m, t, TOP)
             tops[g] = t
             if g == "code":
                 m.pick(root)
@@ -566,15 +580,15 @@ class Gen:
                 idx = m.roll(s_items["ctrl_index"])
                 self.size_check(m, idx, 1)
                 path = m.roll(s_items["ctrl_path"])
-                self.size_check(m, path, 32 * 8)
+                self.size_check(m, path, D * 8)
                 cur = m.pick(root)
                 for k in range(8):
                     m.roll(cur)
                     m.pick(path)
-                    m.substr(32 * k, 32, V())
+                    m.substr(D * k, D, V())
                     m.pick(idx)
-                    cur = m.raw(assemble([1, "AND", 0, "ADD", "IF", "SWAP", "ENDIF", "CAT", "SHA256"]), 3,
-                                V("cur")).top()
+                    cur = m.raw(assemble([1, "AND", 0, "ADD", "IF", "SWAP", "ENDIF", "CAT", "SHA256", D, "LEFT"]),
+                                3, V("cur")).top()
                     if k < 7:
                         m.roll(idx)
                         idx = m.op("2DIV", 1, V("idx")).top()
@@ -712,8 +726,8 @@ class Gen:
         rmix = []
         for r in range(FRI_ROUNDS):
             t = m.roll(s_items[f"fri_top{r}"])
-            self.size_check(m, t, 32 * 32)
-            rng.mix(self.top_root(m, t, 32))
+            self.size_check(m, t, D * TOP)
+            rng.mix(self.top_root(m, t, TOP))
             tops[f"fri_top{r}"] = t
             rmix.append(rng.ext())
         final = m.roll(s_items["final"])
@@ -723,8 +737,18 @@ class Gen:
         final_c = [self.column(m, final, 64, k) for k in range(FINAL_DEGREE)]
         m.drop(final)
 
+        # proof of work: the nonce mixed into the transcript leaves the next word's low POW_BITS zero
+        nonce = m.roll(s_items["pow_nonce"])
+        self.size_check(m, nonce, 4)
+        rng.mix(nonce, 4)
+        rng.word()
+        m.push((1 << ref.POW_BITS) - 1)
+        m.raw(assemble(["AND", 0, *self.verify("pow", "NUMEQUAL")]), 2)
+
+        # the transcript words the query positions come from, after the proof-of-work word
+        first = rng.used
         blob = m.pick(rng.p0)
-        for _ in range(6):
+        for _ in range((first + ref.QUERIES - 1) // 8):
             rng.step()
             m.roll(blob)
             m.pick(rng.p0)
@@ -748,8 +772,8 @@ class Gen:
 
         for q in range(ref.QUERIES):
             m.pick(blob)
-            m.substr(4 * q, 4, V())
-            m.push(0xFFFFF)
+            m.substr(4 * (first + q), 4, V())
+            m.push((1 << DOMAIN_PO2) - 1)
             m.raw(assemble(["AND", 0, "ADD"]), 2, V("pos"))
             m.call(FN_QUERY, 1)
             block = q_items[q]
@@ -794,9 +818,10 @@ def build_witness(gen: Gen, receipt: dict, seal: bytes, hints: list[bytes] | Non
     split = wit.split_seal(seal, gen.layout)
     proof = receipt["control_inclusion_proof"]
     setup = {"out": split["out"], "ctrl_index": bytes([proof["index"]]),
-             "ctrl_path": b"".join(bytes.fromhex(d) for d in proof["digests"]),
+             "ctrl_path": b"".join(ref.digest(bytes.fromhex(d)) for d in proof["digests"]),
              "code_top": split["code_top"], "data_top": split["data_top"], "accum_top": split["accum_top"],
-             "check_top": split["check_top"], "coeff": split["coeff"], "final": split["final"]}
+             "check_top": split["check_top"], "coeff": split["coeff"], "final": split["final"],
+             "pow_nonce": split["pow_nonce"]}
     for r in range(FRI_ROUNDS):
         setup[f"fri_top{r}"] = split["fri_top"][r]
     stack = []

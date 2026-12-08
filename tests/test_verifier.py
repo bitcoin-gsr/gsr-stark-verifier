@@ -39,13 +39,15 @@ GEN.generate()
 LABELS = frozenset(GEN.labels)
 VERIFY_FAILED = re.compile(r"Script failed an OP_(NUM)?(EQUAL)?VERIFY operation")
 
-# Seal word offsets of the canonical layout (witness.split_seal); the seal opens with the 33 output globals.
+# Seal word offsets of the canonical layout (witness.split_seal); the seal opens with the 33 output globals. A
+# digest takes eight words, of which the Script gets the first 26 bytes.
 LAYOUT = GEN.layout
 W_CODE_TOP = 33
-W_COEFF = W_CODE_TOP + 4 * 8 * g.TRACE_TOP
+W_COEFF = W_CODE_TOP + 4 * 8 * g.TOP
 W_FRI_TOP = W_COEFF + LAYOUT.coeff_words
-W_FINAL = W_FRI_TOP + 3 * 8 * 32
-W_QUERY0 = W_FINAL + 4 * 64
+W_FINAL = W_FRI_TOP + 3 * 8 * g.TOP
+W_POW = W_FINAL + 4 * 64
+W_QUERY0 = W_POW + 1
 QUERY_WORDS = sum(LAYOUT.rows.values()) + 4 * 8 * g.TRACE_LEVELS + 3 * 64 + 8 * sum(g.FRI_LEVELS)
 W_LAST = W_QUERY0 + ref.QUERIES * QUERY_WORDS - 1
 
@@ -108,10 +110,10 @@ def with_proof(**changes) -> dict:
 
 RANGE_ITEMS = ["out", "coeff", "final", "accum", "code", "data", "check", "hints", "fri0", "fri1", "fri2"]
 MERKLE_ROWS = ["accum", "code", "data", "check", "fri0", "fri1", "fri2"]
-OTHER_DIGEST = ["11" * 32] + RECEIPT["control_inclusion_proof"]["digests"][1:]
+OTHER_DIGEST = ["11" * 26 + "00" * 6] + RECEIPT["control_inclusion_proof"]["digests"][1:]
 
-# A changed seal: (seal, label). The reference verifier must reject it too. Changes to transcript data move every
-# query position, so the first Merkle check (query 0's accum row) is what rejects them.
+# A changed seal: (seal, label). The reference verifier must reject it too. A change to transcript data after the
+# constraint check fails the proof of work, which is checked before any query.
 SEAL_CASES = {
     "po2": (flip(32), "po2"),
     "first inner control root word in the output globals": (flip(0), "outputs"),
@@ -120,10 +122,11 @@ SEAL_CASES = {
     "last claim digest half in the output globals": (flip(g.CLAIM_OUT + 15), "outputs"),
     "code commitment": (flip(W_CODE_TOP + 3), "code root"),
     "out-of-domain coefficients": (flip(W_COEFF + 100), "constraint"),
-    "FRI commitment": (flip(W_FRI_TOP + 7), "merkle:accum"),
-    "final polynomial": (flip(W_FINAL + 11), "merkle:accum"),
+    "FRI commitment": (flip(W_FRI_TOP + 5), "pow"),
+    "final polynomial": (flip(W_FINAL + 11), "pow"),
+    "proof-of-work nonce": (flip(W_POW), "pow"),
     "query 0 accum Merkle path": (flip(W_QUERY0 + LAYOUT.rows["accum"]), "merkle:accum"),
-    "last query FRI path": (flip(W_LAST), "merkle:fri2"),
+    "last query FRI path": (flip(W_LAST - 2), "merkle:fri2"),
 }
 # A receipt for another statement: (changes, label). The Script is generated for the changed statement and given
 # the honest witness; the reference verifier is given the changed receipt.
@@ -133,7 +136,7 @@ STATEMENT_CASES = {
     "inner control root": ({"inner_control_root": "11" * 32}, "outputs"),
     "last word of the inner control root": (
         {"inner_control_root": last_changed(RECEIPT["inner_control_root"], 4)}, "outputs"),
-    "control root": ({"control_root": "22" * 32}, "control path"),
+    "control root": ({"control_root": "22" * 26 + "00" * 6}, "control path"),
 }
 # A changed control-ID inclusion proof in the receipt: (receipt, label). Both verifiers get the changed receipt.
 PROOF_CASES = {
@@ -272,7 +275,7 @@ class Tampered(unittest.TestCase):
         self.assert_rejected({case: (label, witness, SCRIPTS, {}) for case, (witness, label) in WITNESS_CASES.items()})
 
     def test_item_count(self):
-        # The script reads exactly the 762 items: one fewer runs the stack dry, one more is left over at the end.
+        # The script reads exactly the 313 items: one fewer runs the stack dry, one more is left over at the end.
         for case, witness, error in (
                 ("missing item", WITNESS[1:], "Operation not valid with the current stack size"),
                 ("extra item", [b"\x00"] + WITNESS, "Stack size must be exactly one after execution")):

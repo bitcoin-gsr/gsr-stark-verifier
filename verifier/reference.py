@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Reference verifier for RISC Zero v3.0.6 succinct receipts under the `sha-256-padded` hash suite.
+"""Reference verifier for RISC Zero v3.0.6 succinct receipts under the `sha-256-padded-t26` hash suite and the FRI
+parameters below.
 
-A line-by-line port of risc0_zkp::verify::verify and SuccinctReceipt::verify_integrity_with_context. It is
-the specification the Script generator is written against. `verify_receipt` returns each query's DEEP quotients,
-which the prover hands the Script as hints (witness.py). The source repository checked this port against RISC
-Zero's native verifier; tests/ checks its verdicts against the Script's.
+A line-by-line port of risc0_zkp::verify::verify and SuccinctReceipt::verify_integrity_with_context as patched by
+prover/risc0-v3.0.6.patch. It is the specification the Script generator is written against. `verify_receipt`
+returns each query's DEEP quotients, which the prover hands the Script as hints (witness.py). The patched native
+verifier accepts the fixture (the patch's `gsr_fixture` test); tests/ checks this port's verdicts against the
+Script's.
 """
 import hashlib
 import json
@@ -16,12 +18,20 @@ from babybear import P
 
 ROOT = Path(__file__).resolve().parents[1]
 PROOF_SYSTEM_INFO = b"RISC0_STARK:v1__"
-QUERIES = 50
-INV_RATE = 4
+HASHFN = "sha-256-padded-t26"
+# The last proof's parameters (RISC Zero's own: 50 queries, rate 1/4, no proof of work, top layers of 32 nodes,
+# 32-byte digests). They give 107 conjectured bits of security; see the README for the proven bound.
+QUERIES = 20
+LOG_INV_RATE = 4
+POW_BITS = 28  # proof-of-work bits ground before the queries are drawn
+CAP_LOG = 5  # every Merkle tree's top layer has 2^CAP_LOG nodes
+DIGEST = 26  # bytes kept of every commitment digest
+INV_RATE = 1 << LOG_INV_RATE
 FRI_FOLD = 16
 FRI_MIN_DEGREE = 256
 MAX_CYCLES_PO2 = 24
-CHECK_SIZE = INV_RATE * 4
+CHECK_PIECES = 4  # the check polynomial is committed in four pieces at any rate
+CHECK_SIZE = CHECK_PIECES * 4
 GROUP_ACCUM, GROUP_CODE, GROUP_DATA = 0, 1, 2
 
 
@@ -33,6 +43,18 @@ def sha(data: bytes) -> bytes:
     return hashlib.sha256(data).digest()
 
 
+def h(data: bytes) -> bytes:
+    """A commitment digest: Merkle leaves and nodes, and the digests of seal data mixed into the transcript."""
+    return sha(data)[:DIGEST]
+
+
+def digest(data: bytes) -> bytes:
+    """A commitment digest as RISC Zero stores it: 32 bytes, zero after the first DIGEST."""
+    if len(data) != 32 or any(data[DIGEST:]):
+        raise VerifyError("ReceiptFormatError")
+    return data[:DIGEST]
+
+
 def words_bytes(words) -> bytes:
     return struct.pack(f"<{len(words)}I", *words)
 
@@ -41,8 +63,9 @@ class Rng:
     def __init__(self) -> None:
         self.pool0, self.pool1, self.used = sha(b"Hello"), sha(b"World"), 0
 
-    def mix(self, digest: bytes) -> None:
-        self.pool0 = bytes(x ^ y for x, y in zip(self.pool0, digest))
+    def mix(self, value: bytes) -> None:
+        """Mix in a commitment digest or the proof-of-work nonce, zero-padded to 32 bytes."""
+        self.pool0 = bytes(x ^ y for x, y in zip(self.pool0, value.ljust(32, b"\0")))
         self.step()
 
     def step(self) -> None:
@@ -99,12 +122,7 @@ class ReadIOP:
 def top_size_for(row_size: int) -> int:
     layers = row_size.bit_length() - 1
     assert 1 << layers == row_size
-    top_layer = 0
-    for i in range(1, layers):
-        if (1 << i) > QUERIES:
-            break
-        top_layer = i
-    return 1 << top_layer
+    return 1 << min(CAP_LOG, layers - 1)
 
 
 class MerkleVerifier:
@@ -112,13 +130,13 @@ class MerkleVerifier:
         self.row_size, self.col_size = row_size, col_size
         self.top_size = top_size_for(row_size)
         raw = iop.read_u32s(8 * self.top_size)
-        self.top = [words_bytes(raw[8 * i:8 * i + 8]) for i in range(self.top_size)]
+        self.top = [digest(words_bytes(raw[8 * i:8 * i + 8])) for i in range(self.top_size)]
         self.rest: list = [None] * (self.top_size - 1)
         for i in reversed(range(self.top_size // 2, self.top_size)):
             t = 2 * i - self.top_size
-            self.rest[i - 1] = sha(self.top[t] + self.top[t + 1])
+            self.rest[i - 1] = h(self.top[t] + self.top[t + 1])
         for i in reversed(range(1, self.top_size // 2)):
-            self.rest[i - 1] = sha(self.rest[2 * i - 1] + self.rest[2 * i])
+            self.rest[i - 1] = h(self.rest[2 * i - 1] + self.rest[2 * i])
         self.root = self.rest[0] if self.rest else self.top[1 - self.top_size]
         iop.commit(self.root)
 
@@ -126,13 +144,13 @@ class MerkleVerifier:
         if idx >= self.row_size:
             raise VerifyError("MerkleQueryOutOfRange")
         out = iop.read_elems(self.col_size)
-        cur = sha(words_bytes(out))
+        cur = h(words_bytes(out))
         idx += self.row_size
         while idx >= 2 * self.top_size:
             low_bit = idx % 2
-            other = words_bytes(iop.read_u32s(8))
+            other = digest(words_bytes(iop.read_u32s(8)))
             idx //= 2
-            cur = sha(other + cur) if low_bit else sha(cur + other)
+            cur = h(other + cur) if low_bit else h(cur + other)
         present = self.top[idx - self.top_size] if idx >= self.top_size else self.rest[idx - 1]
         if present != cur:
             raise VerifyError("InvalidProof")
@@ -212,13 +230,13 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
     iop = ReadIOP(seal)
 
     def info_hash(info: bytes) -> bytes:
-        return sha(words_bytes([bb.to_mont(b) for b in info] + [0] * (16 - len(info))))
+        return h(words_bytes([bb.to_mont(b) for b in info] + [0] * (16 - len(info))))
 
     iop.commit(info_hash(PROOF_SYSTEM_INFO))
     iop.commit(info_hash(circuit["circuit_info"].encode()))
 
     raw = iop.read_elems(circuit["output_size"] + 1)
-    iop.commit(sha(words_bytes(raw)))
+    iop.commit(h(words_bytes(raw)))
     out = [bb.from_mont(w) for w in raw[:-1]]
     po2 = raw[-1]  # to_u32_words of an Elem is its Montgomery word
     if po2 > MAX_CYCLES_PO2:
@@ -238,7 +256,7 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
     z = iop.rng.random_ext()
     back_one = bb.ROU_REV[po2]
     coeff_raw = iop.read_elems(4 * (taps.num_taps + CHECK_SIZE))
-    iop.commit(sha(words_bytes(coeff_raw)))
+    iop.commit(h(words_bytes(coeff_raw)))
     coeff_u = [ext_from_words(coeff_raw[4 * i:4 * i + 4]) for i in range(taps.num_taps + CHECK_SIZE)]
 
     eval_u, cur_pos = [], 0
@@ -297,7 +315,7 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
                 divisor = bb.mul(divisor, bb.sub(xe, bb.scale(z, pow(back_one, back, P))))
             quots.append(bb.mul(num, bb.inv(divisor)))
         check_num = bb.sub(tot[-1], combo_u[taps.tot_combo_backs])
-        check_div = bb.sub(xe, bb.power(z, INV_RATE))
+        check_div = bb.sub(xe, bb.power(z, CHECK_PIECES))
         quots.append(bb.mul(check_num, bb.inv(check_div)))
         ret = bb.ZERO
         for qc in quots:
@@ -314,7 +332,11 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
         rounds.append({"domain": domain, "merkle": merkle, "mix": iop.rng.random_ext()})
         degree //= FRI_FOLD
     final_raw = iop.read_elems(4 * degree)
-    iop.commit(sha(words_bytes(final_raw)))
+    iop.commit(h(words_bytes(final_raw)))
+    # Proof of work: the nonce mixed into the transcript must leave the next word's low POW_BITS zero.
+    iop.commit(words_bytes(iop.read_u32s(1)))
+    if iop.rng.random_bits(POW_BITS):
+        raise VerifyError("InvalidProof")
     final_vals = [bb.from_mont(w) for w in final_raw]
     final_poly = [tuple(final_vals[j * degree + i] for j in range(4)) for i in range(degree)]
     fgen = bb.ROU_FWD[domain.bit_length() - 1]
@@ -345,8 +367,10 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
 def verify_receipt(receipt: dict, seal_bytes: bytes) -> list[list]:
     """SuccinctReceipt::verify_integrity_with_context with fixed verifier parameters from `receipt`; returns each
     query's DEEP quotients."""
-    if receipt["hashfn"] != "sha-256-padded":
+    if receipt["hashfn"] != HASHFN:
         raise VerifyError("InvalidHashSuite")
+    if receipt["fri"] != {"queries": QUERIES, "log_inv_rate": LOG_INV_RATE, "pow_bits": POW_BITS, "cap_log": CAP_LOG}:
+        raise VerifyError("ReceiptFormatError")
     if receipt["proof_system_info"] != PROOF_SYSTEM_INFO.decode():
         raise VerifyError("ProofSystemInfoMismatch")
     if receipt["circuit_info"] != load_circuit()["circuit_info"]:
@@ -354,8 +378,8 @@ def verify_receipt(receipt: dict, seal_bytes: bytes) -> list[list]:
     if len(seal_bytes) % 4:
         raise VerifyError("ReceiptFormatError")
     seal = list(struct.unpack(f"<{len(seal_bytes) // 4}I", seal_bytes))
-    control_id = bytes.fromhex(receipt["control_id"])
-    control_root = bytes.fromhex(receipt["control_root"])
+    control_id = digest(bytes.fromhex(receipt["control_id"]))
+    control_root = digest(bytes.fromhex(receipt["control_root"]))
     proof = receipt["control_inclusion_proof"]
 
     def check_code(code_root: bytes) -> None:
@@ -363,8 +387,8 @@ def verify_receipt(receipt: dict, seal_bytes: bytes) -> list[list]:
             raise VerifyError("ControlVerificationError")
         cur, index = code_root, proof["index"]
         for sibling in proof["digests"]:
-            s = bytes.fromhex(sibling)
-            cur = sha(cur + s) if index & 1 == 0 else sha(s + cur)
+            s = digest(bytes.fromhex(sibling))
+            cur = h(cur + s) if index & 1 == 0 else h(s + cur)
             index >>= 1
         if cur != control_root:
             raise VerifyError("ControlVerificationError")

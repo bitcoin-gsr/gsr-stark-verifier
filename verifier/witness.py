@@ -1,16 +1,17 @@
 """Prover-side witness preparation: split a seal into the verifier's witness items and compute DEEP hints.
 
 The split is a fixed re-chunking of the seal (every seal word lands in exactly one item, in order), so the Script
-checks each item's exact size and exact consumption of the stack instead of re-parsing the seal.
+checks each item's exact size and exact consumption of the stack instead of re-parsing the seal. A commitment digest
+is 32 bytes in the seal, zero after the first `reference.DIGEST`; the items hold only those first bytes.
 """
 import struct
 
 import babybear as bb
 import reference as ref
 
-TRACE_TOP = 32
-TRACE_LEVELS = 15
-FRI_LEVELS = [11, 7, 3]
+TOP = 1 << ref.CAP_LOG  # nodes in every tree's top layer
+TRACE_LEVELS = 18 + ref.LOG_INV_RATE - ref.CAP_LOG  # path digests below the top layer, for a trace of 2^18 rows
+FRI_LEVELS = [TRACE_LEVELS - 4 * r for r in (1, 2, 3)]  # each FRI round folds by 16
 
 
 class Layout:
@@ -34,20 +35,23 @@ def split_seal(seal_bytes: bytes, layout: Layout) -> dict:
         pos += n
         return out
 
-    s: dict = {"out": take(33), "code_top": take(8 * TRACE_TOP), "data_top": take(8 * TRACE_TOP),
-               "accum_top": take(8 * TRACE_TOP), "check_top": take(8 * TRACE_TOP),
-               "coeff": take(layout.coeff_words), "fri_top": [], "queries": []}
+    def digests(n: int) -> bytes:
+        return b"".join(ref.digest(take(8)) for _ in range(n))
+
+    s: dict = {"out": take(33), "code_top": digests(TOP), "data_top": digests(TOP), "accum_top": digests(TOP),
+               "check_top": digests(TOP), "coeff": take(layout.coeff_words), "fri_top": [], "queries": []}
     for _ in range(3):
-        s["fri_top"].append(take(8 * 32))
+        s["fri_top"].append(digests(TOP))
     s["final"] = take(4 * 64)
+    s["pow_nonce"] = take(1)
     for _ in range(ref.QUERIES):
         q: dict = {}
         for g in ("accum", "code", "data", "check"):
             q[g] = take(layout.rows[g])
-            q[g + "_path"] = take(8 * TRACE_LEVELS)
+            q[g + "_path"] = digests(TRACE_LEVELS)
         for r, levels in enumerate(FRI_LEVELS):
             q[f"fri{r}"] = take(64)
-            q[f"fri{r}_path"] = take(8 * levels)
+            q[f"fri{r}_path"] = digests(levels)
         s["queries"].append(q)
     if pos != len(words):
         raise ref.VerifyError("ReceiptFormatError")
