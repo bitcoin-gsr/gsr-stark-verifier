@@ -25,13 +25,13 @@ FN_SPLIT = 6
 FN_COLUMN = {16: 7, 64: 8}
 FN_QUERY = 9
 FN_TAPS = 10
-PO2 = 18
-DOMAIN_PO2 = PO2 + ref.LOG_INV_RATE
+PO2 = wit.PO2
+DOMAIN_PO2 = wit.DOMAIN_PO2
 D = ref.DIGEST
 TOP = wit.TOP
 TRACE_LEVELS = wit.TRACE_LEVELS
 FRI_ROUNDS = 3
-FRI_DOMAIN_PO2 = [DOMAIN_PO2 - 4 * r for r in (1, 2, 3)]
+FRI_DOMAIN_PO2 = wit.FRI_DOMAIN_PO2
 FRI_LEVELS = wit.FRI_LEVELS
 FINAL_DEGREE = 64
 OUT_WORDS = 33
@@ -44,8 +44,8 @@ CLAIM_OUT = 16
 SETUP_ITEMS = ["out", "ctrl_index", "ctrl_path", "code_top", "data_top", "accum_top", "check_top", "coeff",
                "fri_top0", "fri_top1", "fri_top2", "final", "pow_nonce"]
 # The kinds of check the verifier makes; each check ends in one VERIFY (see Gen.verify).
-CHECKS = ("size", "range", "po2", "outputs", "code root", "control path", "constraint", "z4", "merkle", "deep",
-          "fri", "final", "pow")
+CHECKS = ("size", "range", "po2", "outputs", "code root", "control path", "constraint", "z4", "pow", "merkle",
+          "deep", "final")
 
 
 def word_mask(n_words: int, sel) -> int:
@@ -57,8 +57,8 @@ class Statement:
     it must be a leaf of, the inner control root and the claim digest in the output globals."""
 
     def __init__(self, receipt: dict) -> None:
-        self.control_id = bytes.fromhex(receipt["control_id"])[:D]
-        self.control_root = bytes.fromhex(receipt["control_root"])[:D]
+        self.control_id = ref.digest(bytes.fromhex(receipt["control_id"]))
+        self.control_root = ref.digest(bytes.fromhex(receipt["control_root"]))
         self.inner_control_root = bytes.fromhex(receipt["inner_control_root"])
         self.claim_digest = bytes.fromhex(receipt["claim_digest"])
         if receipt["hashfn"] != ref.HASHFN or receipt["circuit_info"] != "RECURSION:rev1v1":
@@ -93,13 +93,15 @@ class Rng:
         self.p1 = a.op("CAT", 2, V()).op("SHA256", 1, V("pool1")).top()
         self.p0, self.used = p0, 0
 
-    def mix(self, digest: V, size: int = D) -> None:
-        """pool0 ^= the `size`-byte `digest` zero-padded to 32 bytes, then step."""
+    def mix(self, digest: V) -> None:
+        """pool0 ^= `digest` zero-padded to 32 bytes, then step. XOR pads its shorter operand with zeros; the 01
+        byte keeps the result 33 bytes long whatever pool0 ends in."""
         a = self.a
         a.roll(self.p0)
+        a.push(b"\x01")
+        a.op("CAT", 2, V())
         a.roll(digest)
-        a.push(bytes(32 - size) + b"\x01")
-        a.op("CAT", 2, V()).op("XOR", 2, V())
+        a.op("XOR", 2, V())
         a.push(32)
         self.p0 = a.op("LEFT", 2, V("pool0")).top()
         self.step()
@@ -335,16 +337,14 @@ class Gen:
             bits.append(b)
         a.op("DROP", 1)
 
-        def derived(ops: list, tag: str, bnd: int = 1 << DOMAIN_PO2) -> V:
+        def derived(ops: list, tag: str) -> V:
             a.pick(pos)
-            a.raw(assemble(ops), 1, V(tag, bnd))
+            a.raw(assemble(ops), 1, V(tag, 1 << DOMAIN_PO2))
             return a.top()
 
-        # byte offsets of the top-layer nodes above the rows, and each FRI row's queried column
+        # byte offsets of the top-layer nodes above the rows
         toff = derived([TRACE_LEVELS, "RSHIFT", D, "MUL"], "toff")
         fri_toff = [derived([FRI_LEVELS[r], "RSHIFT", TOP - 1, "AND", D, "MUL"], f"t{r}") for r in range(FRI_ROUNDS)]
-        quot = [derived([FRI_DOMAIN_PO2[0], "RSHIFT"], "q0")]
-        quot += [derived([FRI_DOMAIN_PO2[r], "RSHIFT", 15, "AND"], f"q{r}") for r in (1, 2)]
         # 4 * pos's low two bits, then 4 * each nibble above them: every domain here has 4k + 2 bits
         nib = [derived([4, "MUL", 12, "AND"], "n0"), derived([60, "AND"], "n1")]
         nib += [derived([4 * k - 4, "RSHIFT", 60, "AND"], f"n{k}") for k in range(2, DOMAIN_PO2 // 4 + 1)]
@@ -370,7 +370,9 @@ class Gen:
         x = power(bb.ROU_FWD[DOMAIN_PO2], DOMAIN_PO2, "x")
         s_r = [power(bb.ROU_REV[FRI_DOMAIN_PO2[r] + 4], FRI_DOMAIN_PO2[r], f"s{r}") for r in range(FRI_ROUNDS)]
         xf = power(bb.ROU_FWD[FRI_DOMAIN_PO2[-1]], FRI_DOMAIN_PO2[-1], "xf")
-        for v in nib:
+        # pos's top nibbles are also the byte offset in a lane of the element each FRI row is queried at
+        quot = nib[:-FRI_ROUNDS - 1:-1]
+        for v in nib[:-FRI_ROUNDS]:
             a.drop(v)
 
         # trace and check rows
@@ -443,21 +445,37 @@ class Gen:
             a.roll(v)
         goal = f.reduce(f.sum(qv))
 
-        # FRI rounds
+        # FRI rounds. The witness row lacks the queried element, which must equal the goal: the goal's four
+        # words go back in at that element's place in each lane, and the Merkle check is on the row so rebuilt.
         for r in range(FRI_ROUNDS):
-            row = a.roll(items[f"fri{r}"])
-            self.size_check(a, row, 256)
-            self.range_check(a, row, pv["masks"], 256, MASK_SHORT)
+            rest = a.roll(items[f"fri{r}"])
+            self.size_check(a, rest, 240)
+            self.range_check(a, rest, pv["masks"], 240, MASK_SHORT)
+            f.canon(goal)
+            a.raw(sparse_int(1 << 320), 0, V())
+            gw = a.op("ADD", 2, V("goalwords")).top()  # lane j's word at byte 12 * j, whatever the top lane holds
+            a.pick(rest)
+            a.pick(quot[r])
+            a.push(240)
+            tail = a.op("SUBSTR", 3, V("tail")).top()  # SUBSTR stops at the end of the string
+            a.roll(rest)
+            a.pick(quot[r])
+            a.op("LEFT", 2, V())
+            for j in range(4):
+                a.pick(gw)
+                a.substr(12 * j, 4)
+                a.op("CAT", 2, V())
+                a.pick(tail)
+                a.substr(60 * j, 60)
+                a.op("CAT", 2, V())
+            row = a.relabel(V(f"fri{r}"))
+            a.drop(tail)
+            a.drop(gw)
             path = a.roll(items[f"fri{r}_path"])
             self.size_check(a, path, D * FRI_LEVELS[r])
             self.merkle(a, row, path, FRI_LEVELS[r], bits, pv[f"fri_top{r}"], fri_toff[r])
             a.drop(path)
-            gc = f.canon(goal)
             cols = [self.column(a, row, 16, i) for i in range(16)]
-            a.pick(quot[r])
-            a.raw(assemble([15, "SWAP", "SUB", "PICK"]), 1, V("dq"), reads=17)
-            a.pick(gc)
-            a.raw(assemble(self.verify(f"fri:{r}", "NUMEQUAL")), 2)
             y = f.reduce(f.mul(pv["rmix"][r], s_r[r]))
             lvl, ys, w = cols, y, bb.ROU_REV[4]
             while len(lvl) > 1:
@@ -740,7 +758,7 @@ class Gen:
         # proof of work: the nonce mixed into the transcript leaves the next word's low POW_BITS zero
         nonce = m.roll(s_items["pow_nonce"])
         self.size_check(m, nonce, 4)
-        rng.mix(nonce, 4)
+        rng.mix(nonce)
         rng.word()
         m.push((1 << ref.POW_BITS) - 1)
         m.raw(assemble(["AND", 0, *self.verify("pow", "NUMEQUAL")]), 2)
@@ -805,14 +823,14 @@ def bb_ext(c) -> tuple:
     return c if isinstance(c, tuple) else bb.e(c)
 
 
-def prover_hints(receipt: dict, seal: bytes) -> list[bytes]:
-    """Per-query DEEP quotient hints for a seal the reference verifier accepts."""
-    return wit.deep_hints(ref.verify_receipt(receipt, seal))
+def prover_hints(receipt: dict, seal: bytes) -> list[tuple[int, bytes]]:
+    """Per query, its position and DEEP quotient hints, for a seal the reference verifier accepts."""
+    return [(pos, wit.deep_hints(quots)) for pos, quots in ref.verify_receipt(receipt, seal)]
 
 
-def build_witness(gen: Gen, receipt: dict, seal: bytes, hints: list[bytes] | None = None) -> list[bytes]:
+def build_witness(gen: Gen, receipt: dict, seal: bytes, hints: list | None = None) -> list[bytes]:
     """Witness stack, bottom first; queries deepest (query 0 just below the setup items). `hints` lets tests
-    pair any seal (including a rejected one) with chosen hints."""
+    pair any seal (including a rejected one) with chosen positions and hints."""
     if hints is None:
         hints = prover_hints(receipt, seal)
     split = wit.split_seal(seal, gen.layout)
@@ -826,7 +844,10 @@ def build_witness(gen: Gen, receipt: dict, seal: bytes, hints: list[bytes] | Non
         setup[f"fri_top{r}"] = split["fri_top"][r]
     stack = []
     for q in reversed(range(ref.QUERIES)):
-        items = dict(split["queries"][q], hints=hints[q])
+        pos, deep = hints[q]
+        items = dict(split["queries"][q], hints=deep)
+        for r in range(FRI_ROUNDS):
+            items[f"fri{r}"] = wit.fri_row(items[f"fri{r}"], pos, r)
         stack += [items[n] for n in reversed(QUERY_ITEMS)]
     stack += [setup[n] for n in reversed(SETUP_ITEMS)]
     return stack

@@ -220,9 +220,9 @@ def ext_from_words(raw: list[int]) -> tuple:
     return tuple(bb.from_mont(w) for w in raw)
 
 
-def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
+def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[tuple]]:
     """risc0_zkp::verify::verify for the recursion circuit; returns the decoded output globals and each query's
-    DEEP quotients."""
+    position and DEEP quotients."""
     circuit = load_circuit()
     taps = TapSet(circuit)
     if not seal:
@@ -239,7 +239,7 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
     iop.commit(h(words_bytes(raw)))
     out = [bb.from_mont(w) for w in raw[:-1]]
     po2 = raw[-1]  # to_u32_words of an Elem is its Montgomery word
-    if po2 > MAX_CYCLES_PO2:
+    if po2 > min(MAX_CYCLES_PO2, len(bb.ROU_FWD) - 1 - LOG_INV_RATE):
         raise VerifyError("ReceiptFormatError")
     tot_cycles = 1 << po2
     domain = INV_RATE * tot_cycles
@@ -340,11 +340,11 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
     final_vals = [bb.from_mont(w) for w in final_raw]
     final_poly = [tuple(final_vals[j * degree + i] for j in range(4)) for i in range(degree)]
     fgen = bb.ROU_FWD[domain.bit_length() - 1]
-    deep = []
+    queries = []
     for _ in range(QUERIES):
         pos = iop.rng.random_bits(orig_domain.bit_length() - 1)
-        deep.append([])
-        goal = fri_eval_taps(pos, deep[-1])
+        queries.append((pos, []))
+        goal = fri_eval_taps(pos, queries[-1][1])
         for r in rounds:
             quot, group = pos // r["domain"], pos % r["domain"]
             data = [bb.from_mont(w) for w in r["merkle"].verify(iop, group)]
@@ -361,12 +361,12 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[list]]:
         if fx != goal:
             raise VerifyError("InvalidProof")
     iop.verify_complete()
-    return out, deep
+    return out, queries
 
 
-def verify_receipt(receipt: dict, seal_bytes: bytes) -> list[list]:
+def verify_receipt(receipt: dict, seal_bytes: bytes) -> list[tuple]:
     """SuccinctReceipt::verify_integrity_with_context with fixed verifier parameters from `receipt`; returns each
-    query's DEEP quotients."""
+    query's position and DEEP quotients."""
     if receipt["hashfn"] != HASHFN:
         raise VerifyError("InvalidHashSuite")
     if receipt["fri"] != {"queries": QUERIES, "log_inv_rate": LOG_INV_RATE, "pow_bits": POW_BITS, "cap_log": CAP_LOG}:
@@ -393,7 +393,7 @@ def verify_receipt(receipt: dict, seal_bytes: bytes) -> list[list]:
         if cur != control_root:
             raise VerifyError("ControlVerificationError")
 
-    out, deep = verify_seal(seal, check_code)
+    out, queries = verify_seal(seal, check_code)
     inner = bytes.fromhex(receipt["inner_control_root"] or receipt["control_root"])
     if words_bytes(out[0:16:2]) != inner:
         raise VerifyError("ControlVerificationError")
@@ -402,4 +402,4 @@ def verify_receipt(receipt: dict, seal_bytes: bytes) -> list[list]:
         raise VerifyError("ReceiptFormatError")
     if b"".join(struct.pack("<H", h) for h in halves) != bytes.fromhex(receipt["claim_digest"]):
         raise VerifyError("JournalDigestMismatch")
-    return deep
+    return queries

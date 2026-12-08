@@ -9,9 +9,12 @@ import struct
 import babybear as bb
 import reference as ref
 
+PO2 = 18  # log2 of the trace length the verifier accepts
+DOMAIN_PO2 = PO2 + ref.LOG_INV_RATE
 TOP = 1 << ref.CAP_LOG  # nodes in every tree's top layer
-TRACE_LEVELS = 18 + ref.LOG_INV_RATE - ref.CAP_LOG  # path digests below the top layer, for a trace of 2^18 rows
-FRI_LEVELS = [TRACE_LEVELS - 4 * r for r in (1, 2, 3)]  # each FRI round folds by 16
+TRACE_LEVELS = DOMAIN_PO2 - ref.CAP_LOG  # path digests below the top layer
+FRI_DOMAIN_PO2 = [DOMAIN_PO2 - 4 * r for r in (1, 2, 3)]  # each FRI round folds by 16
+FRI_LEVELS = [po2 - ref.CAP_LOG for po2 in FRI_DOMAIN_PO2]
 
 
 class Layout:
@@ -58,8 +61,15 @@ def split_seal(seal_bytes: bytes, layout: Layout) -> dict:
     return s
 
 
-def deep_hints(deep: list[list]) -> list[bytes]:
-    """Per query, the DEEP quotients q_c = (tot_c - U_c(x)) / D_c(x) of the five tap combos and the check combo
+def deep_hints(quots: list) -> bytes:
+    """One query's DEEP quotients q_c = (tot_c - U_c(x)) / D_c(x) of the five tap combos and the check combo
     (from `reference.verify_receipt`), scaled by R: the Script checks q_c * D_c(x) == tot_c - U_c(x) over R-scaled
     (Montgomery-word) row values."""
-    return [b"".join(ref.words_bytes(list(bb.scale(qc, bb.R))) for qc in quots) for quots in deep]
+    return b"".join(ref.words_bytes(list(bb.scale(qc, bb.R))) for qc in quots)
+
+
+def fri_row(row: bytes, pos: int, r: int) -> bytes:
+    """Round r's FRI row of the query at `pos` without the queried element (word 16 * lane + i is element i's
+    lane): the Script computes that element itself and puts it back."""
+    quot = (pos >> FRI_DOMAIN_PO2[r]) & 15
+    return b"".join(row[4 * i:4 * i + 4] for i in range(64) if i % 16 != quot)

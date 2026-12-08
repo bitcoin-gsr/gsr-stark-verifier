@@ -52,20 +52,18 @@ index edf40490..fb0bdc1a 100644
  // clang-format off
  namespace risc0::circuit::recursion {
 diff --git a/risc0/circuit/recursion/src/prove/hal/cpu.rs b/risc0/circuit/recursion/src/prove/hal/cpu.rs
-index ebad19a0..14321246 100644
+index ebad19a0..a7415be4 100644
 --- a/risc0/circuit/recursion/src/prove/hal/cpu.rs
 +++ b/risc0/circuit/recursion/src/prove/hal/cpu.rs
-@@ -25,6 +25,9 @@ use risc0_zkp::{
+@@ -25,6 +25,7 @@ use risc0_zkp::{
      core::{
          hash::{
              poseidon2::Poseidon2HashSuite, poseidon_254::Poseidon254HashSuite, sha::Sha256HashSuite,
-+            sha_padded::{
-+                PaddedSha256HashSuite, TruncatedSha256HashSuite, SHA256_PADDED, SHA256_PADDED_T26,
-+            },
++            sha_padded::{TruncatedSha256HashSuite, SHA256_PADDED_T26},
          },
          log2_ceil,
      },
-@@ -33,7 +36,6 @@ use risc0_zkp::{
+@@ -33,7 +34,6 @@ use risc0_zkp::{
          map_pow, RootsOfUnity as _,
      },
      hal::{cpu::CpuBuffer, AccumPreflight, CircuitHal},
@@ -73,7 +71,7 @@ index ebad19a0..14321246 100644
  };
  
  use crate::{
-@@ -111,8 +113,8 @@ impl CircuitHal<CpuHal> for CpuCircuitHal {
+@@ -111,8 +111,8 @@ impl CircuitHal<CpuHal> for CpuCircuitHal {
          po2: usize,
          steps: usize,
      ) {
@@ -84,7 +82,7 @@ index ebad19a0..14321246 100644
  
          let ctrl = groups[REGISTER_GROUP_CTRL].as_slice();
          let data = groups[REGISTER_GROUP_DATA].as_slice();
-@@ -124,7 +126,7 @@ impl CircuitHal<CpuHal> for CpuCircuitHal {
+@@ -124,7 +124,7 @@ impl CircuitHal<CpuHal> for CpuCircuitHal {
          let poly_mix_pows = map_pow(poly_mix, crate::info::POLY_MIX_POWERS);
          let poly_mix_pows = poly_mix_pows.as_slice();
  
@@ -93,17 +91,16 @@ index ebad19a0..14321246 100644
  
          let buffers = RawAccumBuffers {
              ctrl: ctrl.as_ptr(),
-@@ -168,6 +170,8 @@ pub(crate) fn recursion_prover(hashfn: &str) -> Result<Box<dyn RecursionProver>>
+@@ -168,6 +168,7 @@ pub(crate) fn recursion_prover(hashfn: &str) -> Result<Box<dyn RecursionProver>>
          "poseidon2" => Poseidon2HashSuite::new_suite(),
          "poseidon_254" => Poseidon254HashSuite::new_suite(),
          "sha-256" => Sha256HashSuite::new_suite(),
-+        SHA256_PADDED => PaddedSha256HashSuite::new_suite(),
 +        SHA256_PADDED_T26 => TruncatedSha256HashSuite::new_suite(),
          _ => bail!("Unsupported hashfn: {hashfn}"),
      };
  
 diff --git a/risc0/zkp/src/core/hash/mod.rs b/risc0/zkp/src/core/hash/mod.rs
-index c7516545..bcbc86e1 100644
+index c7516545..2e6c944f 100644
 --- a/risc0/zkp/src/core/hash/mod.rs
 +++ b/risc0/zkp/src/core/hash/mod.rs
 @@ -19,6 +19,7 @@ pub mod poseidon2;
@@ -128,21 +125,20 @@ index c7516545..bcbc86e1 100644
  }
  
  /// Responsible for constructing new Rngs.
-@@ -105,6 +113,8 @@ impl<F: Field> Clone for HashSuite<F> {
+@@ -105,6 +113,7 @@ impl<F: Field> Clone for HashSuite<F> {
  pub fn hash_suite_from_name(name: impl AsRef<str>) -> Option<HashSuite<BabyBear>> {
      match name.as_ref() {
          "sha-256" => Some(sha::Sha256HashSuite::new_suite()),
-+        sha_padded::SHA256_PADDED => Some(sha_padded::PaddedSha256HashSuite::new_suite()),
 +        sha_padded::SHA256_PADDED_T26 => Some(sha_padded::TruncatedSha256HashSuite::new_suite()),
          "poseidon2" => Some(poseidon2::Poseidon2HashSuite::new_suite()),
          "blake2b" => Some(blake2b::Blake2bCpuHashSuite::new_suite()),
          #[cfg(feature = "prove")]
 diff --git a/risc0/zkp/src/core/hash/sha_padded.rs b/risc0/zkp/src/core/hash/sha_padded.rs
 new file mode 100644
-index 00000000..1dfab4d9
+index 00000000..fb31a83d
 --- /dev/null
 +++ b/risc0/zkp/src/core/hash/sha_padded.rs
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,221 @@
 +// Copyright 2026 RISC Zero, Inc.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -165,7 +161,9 @@ index 00000000..1dfab4d9
 +//! SHA-256 (such as Bitcoin Script's `OP_SHA256`) cannot reproduce those digests.
 +//!
 +//! This suite hashes exactly the same preimage bytes, in the same order, with the padding and
-+//! length trailer added, so every digest it produces is `SHA256(preimage)`.
++//! length trailer added, and keeps the first [`T26_BYTES`] bytes of every commitment digest (the rest
++//! are zero): leaves are `SHA256(row)[..26]` and parents `SHA256(left[..26] || right[..26])[..26]`,
++//! one compression block. The transcript is full padded SHA-256 and mixes the zero-padded digests.
 +//!
 +//! [FIPS 180-4]: https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf
 +
@@ -182,17 +180,10 @@ index 00000000..1dfab4d9
 +use crate::core::digest::{Digest, DIGEST_BYTES, DIGEST_WORDS};
 +
 +/// Name under which this suite is registered with [`hash_suite_from_name`](super::hash_suite_from_name).
-+pub const SHA256_PADDED: &str = "sha-256-padded";
-+
-+/// The padded suite with every commitment digest truncated to [`T26_BYTES`] bytes (the rest zero): leaves are
-+/// `SHA256(row)[..26]` and parents `SHA256(left[..26] || right[..26])[..26]`, one compression block. The
-+/// transcript is the padded suite's, mixing the zero-padded digests.
 +pub const SHA256_PADDED_T26: &str = "sha-256-padded-t26";
 +
 +/// Digest bytes kept by [`SHA256_PADDED_T26`].
 +pub const T26_BYTES: usize = 26;
-+
-+struct PaddedSha256HashFn;
 +
 +fn hash_pair_padded(a: &Digest, b: &Digest) -> Box<Digest> {
 +    let mut block = [0u8; 2 * DIGEST_BYTES];
@@ -228,19 +219,9 @@ index 00000000..1dfab4d9
 +    fn hash_ext_elem_slice(&self, slice: &[F::ExtElem]) -> Box<Digest> {
 +        truncate(hash_slice_padded(slice))
 +    }
-+}
 +
-+impl<F: Field> super::HashFn<F> for PaddedSha256HashFn {
-+    fn hash_pair(&self, a: &Digest, b: &Digest) -> Box<Digest> {
-+        hash_pair_padded(a, b)
-+    }
-+
-+    fn hash_elem_slice(&self, slice: &[F::Elem]) -> Box<Digest> {
-+        hash_slice_padded(slice)
-+    }
-+
-+    fn hash_ext_elem_slice(&self, slice: &[F::ExtElem]) -> Box<Digest> {
-+        hash_slice_padded(slice)
++    fn is_digest_valid(&self, digest: &Digest) -> bool {
++        digest.as_bytes()[T26_BYTES..].iter().all(|&b| b == 0)
 +    }
 +}
 +
@@ -253,12 +234,6 @@ index 00000000..1dfab4d9
 +    pool0: Box<Digest>,
 +    pool1: Box<Digest>,
 +    pool_used: usize,
-+}
-+
-+impl Default for PaddedShaRng {
-+    fn default() -> Self {
-+        Self::new()
-+    }
 +}
 +
 +impl PaddedShaRng {
@@ -286,16 +261,12 @@ index 00000000..1dfab4d9
 +    }
 +
 +    /// The smallest nonce such that mixing `[nonce, 0, ..., 0]` leaves the next word's low `bits` zero,
-+    /// searched on `RAYON_NUM_THREADS` (else all) cores.
++    /// searched on all cores.
 +    #[cfg(feature = "std")]
 +    pub fn grind_nonce(&self, bits: usize) -> u32 {
 +        use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 +        let mask = (1u32 << bits) - 1;
-+        let threads = std::env::var("RAYON_NUM_THREADS")
-+            .ok()
-+            .and_then(|v| v.parse::<u32>().ok())
-+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u32))
-+            .max(1);
++        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
 +        let found = AtomicU32::new(u32::MAX);
 +        std::thread::scope(|s| {
 +            for t in 0..threads {
@@ -373,23 +344,6 @@ index 00000000..1dfab4d9
 +    }
 +}
 +
-+/// A [HashSuite] using padded, standards-compliant SHA-256.
-+pub struct PaddedSha256HashSuite<F: Field> {
-+    phantom: PhantomData<F>,
-+}
-+
-+impl<F: Field> PaddedSha256HashSuite<F> {
-+    /// Construct a [PaddedSha256HashSuite].
-+    pub fn new_suite() -> HashSuite<F> {
-+        use alloc::rc::Rc;
-+        HashSuite {
-+            name: SHA256_PADDED.into(),
-+            hashfn: Rc::new(PaddedSha256HashFn {}),
-+            rng: Rc::new(PaddedSha256RngFactory {}),
-+        }
-+    }
-+}
-+
 +/// A [HashSuite] using padded SHA-256 with commitment digests truncated to 26 bytes.
 +pub struct TruncatedSha256HashSuite<F: Field> {
 +    phantom: PhantomData<F>,
@@ -432,10 +386,10 @@ index bdb2dc07..a6fac172 100644
      fn has_unified_memory(&self) -> bool;
  
 diff --git a/risc0/zkp/src/lib.rs b/risc0/zkp/src/lib.rs
-index de0ffeb5..5e6780a6 100644
+index de0ffeb5..27b99c54 100644
 --- a/risc0/zkp/src/lib.rs
 +++ b/risc0/zkp/src/lib.rs
-@@ -52,3 +52,99 @@ pub const FRI_FOLD: usize = 1 << FRI_FOLD_PO2;
+@@ -52,3 +52,84 @@ pub const FRI_FOLD: usize = 1 << FRI_FOLD_PO2;
  
  /// FRI continues until the degree of the FRI polynomial reaches FRI_MIN_DEGREE
  const FRI_MIN_DEGREE: usize = 256;
@@ -446,9 +400,8 @@ index de0ffeb5..5e6780a6 100644
 +
 +/// FRI parameters set per proof, process-wide.
 +///
-+/// The constants above are the defaults. `scoped` changes them for the proof (or verification) run while the
-+/// returned guard lives; proofs made under other parameters (segments, lift, join) are unaffected as long as they
-+/// do not run concurrently with the guard.
++/// The constants above are the defaults. `set` changes them for every proof and verification that runs until
++/// the next `set`; proofs made under other parameters (segments, lift, join) must not run concurrently.
 +pub mod fri_params {
 +    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 +
@@ -461,7 +414,7 @@ index de0ffeb5..5e6780a6 100644
 +        pub log_inv_rate: usize,
 +        /// Proof-of-work bits ground before the query phase (0: none).
 +        pub pow_bits: usize,
-+        /// log2 of the top layer of every Merkle tree; 0 keeps the rule of the largest 2^i <= queries.
++        /// Every Merkle tree's top layer has at least 2^cap_log nodes, above RISC Zero's largest 2^i <= queries.
 +        pub cap_log: usize,
 +    }
 +
@@ -500,20 +453,6 @@ index de0ffeb5..5e6780a6 100644
 +        }
 +        prev
 +    }
-+
-+    /// Restores the previous parameters on drop.
-+    pub struct Guard(FriParams);
-+
-+    impl Drop for Guard {
-+        fn drop(&mut self) {
-+            set(self.0);
-+        }
-+    }
-+
-+    /// Put `p` in force until the guard drops.
-+    pub fn scoped(p: FriParams) -> Guard {
-+        Guard(set(p))
-+    }
 +}
 +
 +pub(crate) fn queries() -> usize {
@@ -536,17 +475,14 @@ index de0ffeb5..5e6780a6 100644
 +    core::digest::Digest::from(words)
 +}
 diff --git a/risc0/zkp/src/merkle.rs b/risc0/zkp/src/merkle.rs
-index 28485233..490d8fe2 100644
+index 28485233..f79910e6 100644
 --- a/risc0/zkp/src/merkle.rs
 +++ b/risc0/zkp/src/merkle.rs
-@@ -52,6 +52,10 @@ impl MerkleTreeParams {
+@@ -52,6 +52,7 @@ impl MerkleTreeParams {
              }
              top_layer = i;
          }
-+        let cap_log = crate::fri_params::get().cap_log;
-+        if cap_log > 0 {
-+            top_layer = cap_log.min(layers.saturating_sub(1));
-+        }
++        top_layer = top_layer.max(crate::fri_params::get().cap_log.min(layers.saturating_sub(1)));
          let top_size = 1 << top_layer;
          MerkleTreeParams {
              row_size,
@@ -770,7 +706,7 @@ index 2eefff59..78d553ac 100644
              // Do the 'inner' verification for this index
              let mut goal = inner(pos)?;
 diff --git a/risc0/zkp/src/verify/mod.rs b/risc0/zkp/src/verify/mod.rs
-index e7ddb1a2..20f4cb0a 100644
+index e7ddb1a2..29c7b27d 100644
 --- a/risc0/zkp/src/verify/mod.rs
 +++ b/risc0/zkp/src/verify/mod.rs
 @@ -37,7 +37,7 @@ use crate::{
@@ -830,11 +766,23 @@ index e7ddb1a2..20f4cb0a 100644
          )?;
          trace_if_enabled!("Check merkle root: {}", check_merkle.root());
  
+@@ -465,8 +465,9 @@ impl<'a, F: Field> Verifier<'a, F> {
+         let (&[po2], &[]) = po2_elem.to_u32_words().split_at(1) else {
+             unreachable!("po2 elem is larger than u32");
+         };
+-        if po2 as usize > MAX_CYCLES_PO2 {
+-            tracing::error!("po2 in seal is larger than the max po2: {po2} > {MAX_CYCLES_PO2}");
++        let max_po2 = MAX_CYCLES_PO2.min(F::Elem::MAX_ROU_PO2 - log2_ceil(crate::inv_rate()));
++        if po2 as usize > max_po2 {
++            tracing::error!("po2 in seal is larger than the max po2: {po2} > {max_po2}");
+             return Err(VerificationError::ReceiptFormatError);
+         }
+         self.po2 = po2 as usize;
 diff --git a/risc0/zkvm/src/host/recursion/prove/zkr.rs b/risc0/zkvm/src/host/recursion/prove/zkr.rs
-index 00a0bc9d..30bc91b6 100644
+index 00a0bc9d..9d464194 100644
 --- a/risc0/zkvm/src/host/recursion/prove/zkr.rs
 +++ b/risc0/zkvm/src/host/recursion/prove/zkr.rs
-@@ -17,11 +17,30 @@ use risc0_circuit_recursion::{
+@@ -17,11 +17,27 @@ use risc0_circuit_recursion::{
      control_id::{BN254_IDENTITY_CONTROL_ID, POSEIDON2_CONTROL_IDS, SHA256_CONTROL_IDS},
      prove::Program,
  };
@@ -842,10 +790,7 @@ index 00a0bc9d..30bc91b6 100644
 +use risc0_zkp::{
 +    core::{
 +        digest::Digest,
-+        hash::{
-+            hash_suite_from_name,
-+            sha_padded::{SHA256_PADDED, SHA256_PADDED_T26},
-+        },
++        hash::{hash_suite_from_name, sha_padded::SHA256_PADDED_T26},
 +    },
 +    MAX_CYCLES_PO2, MIN_CYCLES_PO2,
 +};
@@ -855,7 +800,7 @@ index 00a0bc9d..30bc91b6 100644
  fn get_zkr(name: &str, hashfn: &str) -> Result<(Program, Digest)> {
 +    // The padded SHA-256 suite has no bootstrapped control ID table, so derive the ID from the
 +    // program itself. This is the same computation `cargo xtask bootstrap` runs to fill the tables.
-+    if hashfn == SHA256_PADDED || hashfn == SHA256_PADDED_T26 {
++    if hashfn == SHA256_PADDED_T26 {
 +        let program = risc0_circuit_recursion::prove::zkr::get_zkr(name, RECURSION_PO2)?;
 +        let suite = hash_suite_from_name(hashfn)
 +            .ok_or_else(|| anyhow!("unsupported hash function: {hashfn}"))?;
@@ -867,7 +812,7 @@ index 00a0bc9d..30bc91b6 100644
          "poseidon2" => &POSEIDON2_CONTROL_IDS,
          "sha-256" => &SHA256_CONTROL_IDS,
 diff --git a/risc0/zkvm/src/host/recursion/tests.rs b/risc0/zkvm/src/host/recursion/tests.rs
-index 51108aab..d7c696c7 100644
+index 51108aab..e1f6ee66 100644
 --- a/risc0/zkvm/src/host/recursion/tests.rs
 +++ b/risc0/zkvm/src/host/recursion/tests.rs
 @@ -577,3 +577,96 @@ fn union() {
@@ -899,7 +844,7 @@ index 51108aab..d7c696c7 100644
 +        inner = join(&inner, &lift(segment).unwrap()).unwrap();
 +    }
 +
-+    let in_force = fri_params::scoped(fri);
++    let stock = fri_params::set(fri);
 +    let (_, control_id) = zkr::identity(SHA256_PADDED_T26).unwrap();
 +    let opts = ProverOpts::succinct()
 +        .with_hashfn(SHA256_PADDED_T26.to_string())
@@ -926,7 +871,7 @@ index 51108aab..d7c696c7 100644
 +        .with_suites(VerifierContext::default_hash_suites())
 +        .with_succinct_verifier_parameters(params.clone());
 +    receipt.verify_integrity_with_context(&ctx).unwrap();
-+    drop(in_force);
++    fri_params::set(stock);
 +    assert!(receipt.verify_integrity_with_context(&ctx).is_err()); // not under RISC Zero's parameters
 +
 +    let claim = receipt.claim.as_value().unwrap();
@@ -968,24 +913,21 @@ index 51108aab..d7c696c7 100644
 +    std::fs::write(dir.join("receipt.json"), serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();
 +}
 diff --git a/risc0/zkvm/src/receipt.rs b/risc0/zkvm/src/receipt.rs
-index 55cb42b4..97682cc3 100644
+index 55cb42b4..4efe9d34 100644
 --- a/risc0/zkvm/src/receipt.rs
 +++ b/risc0/zkvm/src/receipt.rs
-@@ -31,6 +31,9 @@ use risc0_zkp::{
+@@ -31,6 +31,7 @@ use risc0_zkp::{
          digest::Digest,
          hash::{
              blake2b::Blake2bCpuHashSuite, poseidon2::Poseidon2HashSuite, sha::Sha256HashSuite,
-+            sha_padded::{
-+                PaddedSha256HashSuite, TruncatedSha256HashSuite, SHA256_PADDED, SHA256_PADDED_T26,
-+            },
++            sha_padded::{TruncatedSha256HashSuite, SHA256_PADDED_T26},
              HashSuite,
          },
      },
-@@ -935,6 +938,8 @@ impl VerifierContext {
+@@ -935,6 +936,7 @@ impl VerifierContext {
              ("blake2b".into(), Blake2bCpuHashSuite::new_suite()),
              ("poseidon2".into(), Poseidon2HashSuite::new_suite()),
              ("sha-256".into(), Sha256HashSuite::new_suite()),
-+            (SHA256_PADDED.into(), PaddedSha256HashSuite::new_suite()),
 +            (SHA256_PADDED_T26.into(), TruncatedSha256HashSuite::new_suite()),
          ])
      }

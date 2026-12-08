@@ -13,11 +13,13 @@ import copy
 import functools
 import os
 import hashlib
+import itertools
 import json
 import re
 import struct
 import sys
 import unittest
+import unittest.mock
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -89,8 +91,8 @@ def plus_p(b: bytes, i: int) -> bytes:
 
 
 def plus_one(b: bytes, first: int, count: int = 1) -> bytes:
-    """Words first..first+count-1 plus one, mod P. On an FRI row (word 16 * lane + i is element i's lane) with
-    count 16, every evaluation moves by the same unit in one lane, so the next round's goal moves by that unit."""
+    """Words first..first+count-1 plus one, mod P. On an FRI row item (15 words per lane: the queried element is
+    not in the witness) with count 15, the fold of the row moves, and with it the next round's goal."""
     w = words(b)
     w[first:first + count] = [(x + 1) % P for x in w[first:first + count]]
     return struct.pack(f"<{len(w)}I", *w)
@@ -100,6 +102,27 @@ def last_changed(hex_digest: str, n_bytes: int) -> str:
     """The digest with its last `n_bytes` bytes changed."""
     return hex_digest[:-2 * n_bytes] + "".join(f"{int(hex_digest[k:k + 2], 16) ^ 1:02x}"
                                                for k in range(len(hex_digest) - 2 * n_bytes, len(hex_digest), 2))
+
+
+def weak_nonce(bits: int) -> bytes:
+    """The seal with a nonce that zeroes the low `bits` bits of the proof-of-work word, but not all POW_BITS."""
+    pools, mix = [], ref.Rng.mix
+
+    def record(rng: ref.Rng, value: bytes) -> None:
+        pools.append((rng.pool0, rng.pool1))
+        mix(rng, value)
+
+    with unittest.mock.patch.object(ref.Rng, "mix", record):
+        ref.verify_receipt(RECEIPT, SEAL)
+    pool0, pool1 = pools[-1]  # the nonce is the last value mixed in
+    head = int.from_bytes(pool0[:4], "little")
+    for nonce in itertools.count():
+        word = ref.sha((head ^ nonce).to_bytes(4, "little") + pool0[4:] + pool1)[:4]
+        word = int.from_bytes(word, "little") % (1 << ref.POW_BITS)
+        if word and word % (1 << bits) == 0:
+            seal = bytearray(SEAL)
+            struct.pack_into("<I", seal, 4 * W_POW, nonce)
+            return bytes(seal)
 
 
 def with_proof(**changes) -> dict:
@@ -125,7 +148,9 @@ SEAL_CASES = {
     "FRI commitment": (flip(W_FRI_TOP + 5), "pow"),
     "final polynomial": (flip(W_FINAL + 11), "pow"),
     "proof-of-work nonce": (flip(W_POW), "pow"),
+    "proof-of-work nonce for 20 bits": (weak_nonce(20), "pow"),
     "query 0 accum Merkle path": (flip(W_QUERY0 + LAYOUT.rows["accum"]), "merkle:accum"),
+    # W_LAST - 2 is the last word of the last digest that lies wholly in its first 26 bytes.
     "last query FRI path": (flip(W_LAST - 2), "merkle:fri2"),
 }
 # A receipt for another statement: (changes, label). The Script is generated for the changed statement and given
@@ -154,11 +179,12 @@ WITNESS_CASES = {
     **{f"{n} row": (changed(n, flip_word), f"merkle:{n}") for n in MERKLE_ROWS},
     **{f"DEEP hint {c}": (changed("hints", lambda b, c=c: flip_word(b, 4 * c)), f"deep:{c}")
        for c in range(g.CHECK_COMBO + 1)},
-    # One lane at a time, so a comparison that skipped a lane would be caught.
-    **{f"DEEP hint 0 plus one in lane {k}": (changed("hints", lambda b, k=k: plus_one(b, k)), "fri:0")
+    # One lane at a time. The goal a hint or row leads to goes into the next FRI row, or is compared with the
+    # final polynomial, so that row's Merkle check or the final check must reject a goal moved in any one lane.
+    **{f"DEEP hint 0 plus one in lane {k}": (changed("hints", lambda b, k=k: plus_one(b, k)), "merkle:fri0")
        for k in range(4)},
-    **{f"fri{r} row shifted in lane {k}": (changed(f"fri{r}", lambda b, k=k: plus_one(b, 16 * k, 16)), label)
-       for r, label in enumerate(["fri:1", "fri:2", "final"]) for k in range(4)},
+    **{f"fri{r} row shifted in lane {k}": (changed(f"fri{r}", lambda b, k=k: plus_one(b, 15 * k, 15)), label)
+       for r, label in enumerate(["merkle:fri1", "merkle:fri2", "final"]) for k in range(4)},
 }
 # No case targets z4 (z^4 outside the base field): no change to the proof moves the out-of-domain point there.
 UNTARGETED = {"z4"}
@@ -270,6 +296,17 @@ class Tampered(unittest.TestCase):
                 self.assertFalse(reference_accepts(receipt, SEAL), "reference accepted")
         self.assert_rejected({case: (label, g.build_witness(GEN, receipt, SEAL, HINTS), SCRIPTS, {})
                               for case, (receipt, label) in PROOF_CASES.items()})
+
+    def test_digest_tails(self):
+        # A digest's last six bytes must be zero in the seal and in the statement. The witness and the script
+        # leave them out, so the reference verifier and the generator reject them.
+        seal = flip(W_FRI_TOP + 7)
+        self.assertFalse(reference_accepts(RECEIPT, seal))
+        self.assertRaises(ref.VerifyError, g.build_witness, GEN, RECEIPT, seal, HINTS)
+        for field in ("control_id", "control_root"):
+            receipt = {**RECEIPT, field: RECEIPT[field][:2 * ref.DIGEST] + "ff" * (32 - ref.DIGEST)}
+            self.assertFalse(reference_accepts(receipt, SEAL))
+            self.assertRaises(ref.VerifyError, g.Statement, receipt)
 
     def test_tampered_witness(self):
         self.assert_rejected({case: (label, witness, SCRIPTS, {}) for case, (witness, label) in WITNESS_CASES.items()})
