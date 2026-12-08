@@ -41,11 +41,14 @@ CHECK_COMBO = 5
 QUERY_ITEMS = ["accum", "accum_path", "code", "code_path", "data", "data_path", "check", "check_path",
                "hints", "fri0", "fri0_path", "fri1", "fri1_path", "fri2", "fri2_path"]
 CLAIM_OUT = 16
-SETUP_ITEMS = ["out", "ctrl_index", "ctrl_path", "code_top", "data_top", "accum_top", "check_top", "coeff",
-               "fri_top0", "fri_top1", "fri_top2", "final", "pow_nonce"]
+SETUP_ITEMS = ["out", "ctrl_index", "ctrl_path", "code_top", "data_top", "accum_top", "check_top", "pow_deep",
+               "coeff", "pow_batch", "fri_top0", "pow_fold0", "fri_top1", "pow_fold1", "fri_top2", "pow_fold2",
+               "final", "pow_query"]
 # The kinds of check the verifier makes; each check ends in one VERIFY (see Gen.verify).
 CHECKS = ("size", "range", "po2", "outputs", "code root", "control path", "constraint", "z4", "pow", "merkle",
           "deep", "final")
+# Per proof of work, the instructions that keep only the transcript pool's bits that must be zero.
+POW_LOW_BITS = {kind: [(1 << bits) - 1, "AND"] for kind, bits in ref.POW_BITS.items()}
 
 
 def word_mask(n_words: int, sel) -> int:
@@ -96,8 +99,8 @@ class Rng:
     def mix(self, digest: V) -> None:
         """pool0 ^= `digest` zero-padded to 32 bytes, then step. XOR keeps its longer operand's size."""
         a = self.a
-        a.roll(self.p0)
         a.roll(digest)
+        a.roll(self.p0)
         self.p0 = a.op("XOR", 2, V("pool0")).top()
         self.step()
 
@@ -340,18 +343,18 @@ class Gen:
         # byte offsets of the top-layer nodes above the rows
         toff = derived([TRACE_LEVELS, "RSHIFT", D, "MUL"], "toff")
         fri_toff = [derived([FRI_LEVELS[r], "RSHIFT", TOP - 1, "AND", D, "MUL"], f"t{r}") for r in range(FRI_ROUNDS)]
-        # 4 * pos's low two bits, then 4 * each nibble above them: every domain here has 4k + 2 bits
-        nib = [derived([4, "MUL", 12, "AND"], "n0"), derived([60, "AND"], "n1")]
-        nib += [derived([4 * k - 4, "RSHIFT", 60, "AND"], f"n{k}") for k in range(2, DOMAIN_PO2 // 4 + 1)]
+        # 4 * pos's low bit, then 4 * each nibble above it: every domain here has 4k + 1 bits
+        nib = [derived([4, "MUL", 4, "AND"], "n0"), derived([2, "MUL", 60, "AND"], "n1")]
+        nib += [derived([4 * k - 5, "RSHIFT", 60, "AND"], f"n{k}") for k in range(2, DOMAIN_PO2 // 4 + 1)]
         a.drop(pos)
 
         def power(base: int, bits: int, tag: str) -> V:
             """base^(pos mod 2^bits): the product of one table entry for each of `nib`'s digits below `bits`."""
-            assert bits % 4 == 2
+            assert bits % 4 == 1
             acc: V | None = None
             for k in range(bits // 4 + 1):
-                shift = 4 * k - 2 if k else 0
-                table = b"".join(struct.pack("<I", pow(base, v << shift, P)) for v in range(16 if k else 4))
+                shift = 4 * k - 3 if k else 0
+                table = b"".join(struct.pack("<I", pow(base, v << shift, P)) for v in range(16 if k else 2))
                 a.push(table)
                 a.pick(nib[k])
                 a.push(4)
@@ -553,6 +556,16 @@ class Gen:
             m.pick(v)
             rng.mix(self.digest(m, "d"))
 
+        def grind(kind: str, r: int | str = "") -> None:
+            """Proof of work before a challenge: the nonce mixed into the transcript leaves the low bits of the
+            next two words, which are the pool's first eight bytes, zero."""
+            nonce = m.roll(s_items[f"pow_{kind}{r}"])
+            self.size_check(m, nonce, 8)
+            rng.mix(nonce)
+            m.pick(rng.p0)
+            m.raw(assemble([*POW_LOW_BITS[kind], 0, *self.verify(f"pow:{kind}{r}", "NUMEQUAL")]), 1)
+            rng.used = 2
+
         # output globals and po2
         out = m.roll(s_items["out"])
         self.size_check(m, out, 4 * OUT_WORDS)
@@ -614,6 +627,7 @@ class Gen:
             elif g == "accum":
                 poly_mix = rng.ext()
             elif g == "check":
+                grind("deep")
                 z = rng.ext()
 
         coeff = m.roll(s_items["coeff"])
@@ -694,6 +708,7 @@ class Gen:
         m.raw(assemble([pk.W, "RSHIFT", *self.verify("z4")]), 1)
 
         # FRI batching constants
+        grind("batch")
         fri_mix = rng.ext()
         mixpow = [1, fri_mix]
         for _ in range(taps.reg_count + ref.CHECK_SIZE - 2):
@@ -740,6 +755,7 @@ class Gen:
             self.size_check(m, t, D * TOP)
             rng.mix(self.top_root(m, t, TOP))
             tops[f"fri_top{r}"] = t
+            grind("fold", r)
             rmix.append(rng.ext())
         final = m.roll(s_items["final"])
         self.size_check(m, final, 16 * FINAL_DEGREE)
@@ -748,15 +764,9 @@ class Gen:
         final_c = [self.column(m, final, 64, k) for k in range(FINAL_DEGREE)]
         m.drop(final)
 
-        # proof of work: the nonce mixed into the transcript leaves the next word's low POW_BITS zero
-        nonce = m.roll(s_items["pow_nonce"])
-        self.size_check(m, nonce, 4)
-        rng.mix(nonce)
-        rng.word()
-        m.push((1 << ref.POW_BITS) - 1)
-        m.raw(assemble(["AND", 0, *self.verify("pow", "NUMEQUAL")]), 2)
+        grind("query")
 
-        # the transcript words the query positions come from, after the proof-of-work word
+        # the transcript words the query positions come from, after the proof-of-work words
         first = rng.used
         blob = m.pick(rng.p0)
         for _ in range((first + ref.QUERIES - 1) // 8):
@@ -828,13 +838,9 @@ def build_witness(gen: Gen, receipt: dict, seal: bytes, hints: list | None = Non
         hints = prover_hints(receipt, seal)
     split = wit.split_seal(seal, gen.layout)
     proof = receipt["control_inclusion_proof"]
-    setup = {"out": split["out"], "ctrl_index": bytes([proof["index"]]),
-             "ctrl_path": b"".join(ref.digest(bytes.fromhex(d)) for d in proof["digests"]),
-             "code_top": split["code_top"], "data_top": split["data_top"], "accum_top": split["accum_top"],
-             "check_top": split["check_top"], "coeff": split["coeff"], "final": split["final"],
-             "pow_nonce": split["pow_nonce"]}
-    for r in range(FRI_ROUNDS):
-        setup[f"fri_top{r}"] = split["fri_top"][r]
+    setup = {n: split[n] for n in SETUP_ITEMS if n in split}
+    setup["ctrl_index"] = bytes([proof["index"]])
+    setup["ctrl_path"] = b"".join(ref.digest(bytes.fromhex(d)) for d in proof["digests"])
     stack = []
     for q in reversed(range(ref.QUERIES)):
         pos, deep = hints[q]

@@ -30,6 +30,7 @@ import generate as g  # noqa: E402
 import node  # noqa: E402
 import reference as ref  # noqa: E402
 from babybear import P  # noqa: E402
+from script import assemble  # noqa: E402
 
 RECEIPT = json.loads((ROOT / "fixtures/receipt.json").read_text())
 SEAL = (ROOT / "fixtures/seal.bin").read_bytes()
@@ -42,16 +43,16 @@ LABELS = frozenset(GEN.labels)
 VERIFY_FAILED = re.compile(r"Script failed an OP_(NUM)?(EQUAL)?VERIFY operation")
 
 # Seal word offsets of the canonical layout (witness.split_seal); the seal opens with the 33 output globals. A
-# digest takes eight words, of which the Script gets the first 26 bytes.
+# digest takes eight words, of which the Script gets the first 26 bytes, and a proof-of-work nonce two.
 LAYOUT = GEN.layout
 W_CODE_TOP = 33
-W_COEFF = W_CODE_TOP + 4 * 8 * g.TOP
-W_FRI_TOP = W_COEFF + LAYOUT.coeff_words
-W_FINAL = W_FRI_TOP + 3 * 8 * g.TOP
-W_POW = W_FINAL + 4 * 64
-W_QUERY0 = W_POW + 1
+W_COEFF = W_CODE_TOP + 4 * 8 * g.TOP + 2
+W_FRI_TOP = W_COEFF + LAYOUT.coeff_words + 2
+W_FINAL = W_FRI_TOP + 3 * (8 * g.TOP + 2)
+W_QUERY0 = W_FINAL + 4 * 64 + 2
 QUERY_WORDS = sum(LAYOUT.rows.values()) + 4 * 8 * g.TRACE_LEVELS + 3 * 64 + 8 * sum(g.FRI_LEVELS)
 W_LAST = W_QUERY0 + ref.QUERIES * QUERY_WORDS - 1
+POW = [n[4:] for n in g.SETUP_ITEMS if n.startswith("pow_")]  # the proofs of work in transcript order
 
 
 def flip(word: int) -> bytes:
@@ -114,25 +115,28 @@ def last_changed(hex_digest: str, n_bytes: int) -> str:
                                                for k in range(len(hex_digest) - 2 * n_bytes, len(hex_digest), 2))
 
 
-def weak_nonce(bits: int) -> bytes:
-    """The seal with a nonce that zeroes the low `bits` bits of the proof-of-work word, but not all POW_BITS."""
-    pools, mix = [], ref.Rng.mix
+def weak_nonces() -> dict[str, tuple[int, bytes]]:
+    """For each proof of work, (bits, the seal with a nonce that zeroes the low `bits` bits of the proof-of-work
+    words but not all the bits asked for): one bit short, or 20 bits where finding that would take too long."""
+    calls, check_pow = [], ref.ReadIOP.check_pow
 
-    def record(rng: ref.Rng, value: bytes) -> None:
-        pools.append((rng.pool0, rng.pool1))
-        mix(rng, value)
+    def record(iop: ref.ReadIOP, target: int) -> None:
+        calls.append((iop.pos, target, iop.rng.pool0, iop.rng.pool1))
+        check_pow(iop, target)
 
-    with unittest.mock.patch.object(ref.Rng, "mix", record):
+    with unittest.mock.patch.object(ref.ReadIOP, "check_pow", record):
         ref.verify_receipt(RECEIPT, SEAL)
-    pool0, pool1 = pools[-1]  # the nonce is the last value mixed in
-    head = int.from_bytes(pool0[:4], "little")
-    for nonce in itertools.count():
-        word = ref.sha((head ^ nonce).to_bytes(4, "little") + pool0[4:] + pool1)[:4]
-        word = int.from_bytes(word, "little") % (1 << ref.POW_BITS)
-        if word and word % (1 << bits) == 0:
-            seal = bytearray(SEAL)
-            struct.pack_into("<I", seal, 4 * W_POW, nonce)
-            return bytes(seal)
+    out = {}
+    for name, (offset, target, pool0, pool1) in zip(POW, calls, strict=True):
+        bits, head = min(target - 1, 20), int.from_bytes(pool0[:8], "little")
+        for nonce in itertools.count():
+            word = int.from_bytes(ref.sha((head ^ nonce).to_bytes(8, "little") + pool0[8:] + pool1)[:8], "little")
+            if word % (1 << target) and word % (1 << bits) == 0:
+                seal = bytearray(SEAL)
+                struct.pack_into("<Q", seal, 4 * offset, nonce)
+                out[name] = (bits, bytes(seal))
+                break
+    return out
 
 
 def with_proof(**changes) -> dict:
@@ -145,8 +149,8 @@ RANGE_ITEMS = ["out", "coeff", "final", "accum", "code", "data", "check", "hints
 MERKLE_ROWS = ["accum", "code", "data", "check", "fri0", "fri1", "fri2"]
 OTHER_DIGEST = ["11" * 26 + "00" * 6] + RECEIPT["control_inclusion_proof"]["digests"][1:]
 
-# A changed seal: (seal, label). The reference verifier must reject it too. A change to transcript data after the
-# constraint check fails the proof of work, which is checked before any query.
+# A changed seal: (seal, label). The reference verifier must reject it too. A change to transcript data fails
+# the next proof of work.
 SEAL_CASES = {
     "po2": (flip(32), "po2"),
     "first inner control root word in the output globals": (flip(0), "outputs"),
@@ -155,10 +159,9 @@ SEAL_CASES = {
     "last claim digest half in the output globals": (flip(g.CLAIM_OUT + 15), "outputs"),
     "code commitment": (flip(W_CODE_TOP + 3), "code root"),
     "out-of-domain coefficients": (flip(W_COEFF + 100), "constraint"),
-    "FRI commitment": (flip(W_FRI_TOP + 5), "pow"),
-    "final polynomial": (flip(W_FINAL + 11), "pow"),
-    "proof-of-work nonce": (flip(W_POW), "pow"),
-    "proof-of-work nonce for 20 bits": (weak_nonce(20), "pow"),
+    "FRI commitment": (flip(W_FRI_TOP + 5), "pow:fold0"),
+    "final polynomial": (flip(W_FINAL + 11), "pow:query"),
+    **{f"{n} proof-of-work nonce for {bits} bits": (seal, f"pow:{n}") for n, (bits, seal) in weak_nonces().items()},
     "query 0 accum Merkle path": (flip(W_QUERY0 + LAYOUT.rows["accum"]), "merkle:accum"),
     # W_LAST - 2 is the last word of the last digest that lies wholly in its first 26 bytes.
     "last query FRI path": (flip(W_LAST - 2), "merkle:fri2"),
@@ -243,6 +246,17 @@ def reference_accepts(receipt: dict, seal: bytes) -> bool:
         return False
 
 
+def reference_pow_accepts(bits: int, word: int) -> bool:
+    """The reference's proof-of-work check for `bits` bits on the two transcript words in `word`."""
+    iop = ref.ReadIOP([0, 0])
+    iop.rng = unittest.mock.Mock(**{"next_u32.side_effect": [word % 2 ** 32, word >> 32]})
+    try:
+        iop.check_pow(bits)
+        return True
+    except ref.VerifyError:
+        return False
+
+
 class Valid(unittest.TestCase):
     def test_reference_accepts(self):
         self.assertTrue(reference_accepts(RECEIPT, SEAL))
@@ -254,6 +268,21 @@ class Valid(unittest.TestCase):
                 self.assertTrue(r["ok"], r["error"])
                 # The spend's own budget is enough; a budget one varop below what the script uses is not.
                 self.assertFalse(run(script, WITNESS, r["varops"] - 1)["ok"])
+
+    def test_proof_of_work_checks_every_bit(self):
+        # The cases with a weak nonce reach the low 20 bits only. Here each proof of work's check runs alone on
+        # transcript words with one bit set, as Script and in the reference: it passes for the first bit above
+        # the proof of work's bits and for none below. The script makes these six checks, in transcript order.
+        cases = [(kind, bit) for kind, bits in ref.POW_BITS.items() for bit in range(bits + 1)]
+        results = run_all([(bytes(assemble([*g.POW_LOW_BITS[kind], 0, "NUMEQUAL"]).code),
+                            [(1 << bit).to_bytes(32, "little")]) for kind, bit in cases])
+        for (kind, bit), r in zip(cases, results):
+            with self.subTest(kind=kind, bit=bit):
+                self.assertEqual(r["ok"], bit == ref.POW_BITS[kind], r["error"])
+                self.assertEqual(reference_pow_accepts(ref.POW_BITS[kind], 1 << bit), bit == ref.POW_BITS[kind])
+        check = {kind: bytes(assemble([*ops, 0, "NUMEQUALVERIFY"]).code) for kind, ops in g.POW_LOW_BITS.items()}
+        found = sorted({(m.start(), c) for c in check.values() for m in re.finditer(re.escape(c), SCRIPTS["plain"])})
+        self.assertEqual([c for _, c in found], [check[k] for k in ("deep", "batch", "fold", "fold", "fold", "query")])
 
     def test_single_check_scripts_accept(self):
         # Disabling checks must not break the script: each single-check script accepts the valid witness.
@@ -320,7 +349,7 @@ class Tampered(unittest.TestCase):
         self.assert_rejected({case: (label, witness, SCRIPTS, {}) for case, (witness, label) in WITNESS_CASES.items()})
 
     def test_item_count(self):
-        # The script reads exactly the 313 items: one fewer runs the stack dry, one more is left over at the end.
+        # The script reads exactly the 318 items: one fewer runs the stack dry, one more is left over at the end.
         for case, witness, error in (
                 ("missing item", WITNESS[1:], "Operation not valid with the current stack size"),
                 ("extra item", [b"\x00"] + WITNESS, "Stack size must be exactly one after execution")):

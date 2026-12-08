@@ -22,9 +22,12 @@ HASHFN = "sha-256-padded-t26"
 # The last proof's parameters (RISC Zero's own: 50 queries, rate 1/4, no proof of work, top layers of 32 nodes,
 # 32-byte digests). tools/soundness.py computes the soundness they give.
 QUERIES = 20
-LOG_INV_RATE = 4
-POW_BITS = 28  # proof-of-work bits ground before the queries are drawn
+LOG_INV_RATE = 7
 CAP_LOG = 5  # every Merkle tree's top layer has 2^CAP_LOG nodes
+# Proof-of-work bits ground before the DEEP point, the FRI batching challenge, each FRI folding challenge and
+# the queries are drawn. For zero bits the prover would write no nonce, and the check reads two words.
+POW_BITS = {"deep": 16, "batch": 35, "fold": 31, "query": 35}
+assert all(0 < bits < 64 for bits in POW_BITS.values())
 DIGEST = 26  # bytes kept of every commitment digest
 INV_RATE = 1 << LOG_INV_RATE
 FRI_FOLD = 16
@@ -64,7 +67,7 @@ class Rng:
         self.pool0, self.pool1, self.used = sha(b"Hello"), sha(b"World"), 0
 
     def mix(self, value: bytes) -> None:
-        """Mix in a commitment digest or the proof-of-work nonce, zero-padded to 32 bytes."""
+        """Mix in a commitment digest or a proof-of-work nonce, zero-padded to 32 bytes."""
         self.pool0 = bytes(x ^ y for x, y in zip(self.pool0, value.ljust(32, b"\0")))
         self.step()
 
@@ -113,6 +116,13 @@ class ReadIOP:
 
     def commit(self, digest: bytes) -> None:
         self.rng.mix(digest)
+
+    def check_pow(self, bits: int) -> None:
+        """Proof of work: the nonce mixed into the transcript must leave the low `bits` bits of the next two
+        words, low word first, zero."""
+        self.commit(words_bytes(self.read_u32s(2)))
+        if (self.rng.next_u32() | self.rng.next_u32() << 32) & ((1 << bits) - 1):
+            raise VerifyError("InvalidProof")
 
     def verify_complete(self) -> None:
         if self.pos != len(self.seal):
@@ -253,6 +263,7 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[tuple]]:
 
     poly_mix = iop.rng.random_ext()
     check_merkle = MerkleVerifier(iop, domain, CHECK_SIZE)
+    iop.check_pow(POW_BITS["deep"])
     z = iop.rng.random_ext()
     back_one = bb.ROU_REV[po2]
     coeff_raw = iop.read_elems(4 * (taps.num_taps + CHECK_SIZE))
@@ -278,6 +289,7 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[tuple]]:
     if check != result:
         raise VerifyError("InvalidProof")
 
+    iop.check_pow(POW_BITS["batch"])
     fri_mix = iop.rng.random_ext()
     combo_u = [bb.ZERO] * (taps.tot_combo_backs + 1)
     cur_mix, cur_pos = bb.ONE, 0
@@ -329,14 +341,12 @@ def verify_seal(seal: list[int], check_code) -> tuple[list[int], list[tuple]]:
     while degree > FRI_MIN_DEGREE:
         domain //= FRI_FOLD
         merkle = MerkleVerifier(iop, domain, FRI_FOLD * 4)
+        iop.check_pow(POW_BITS["fold"])
         rounds.append({"domain": domain, "merkle": merkle, "mix": iop.rng.random_ext()})
         degree //= FRI_FOLD
     final_raw = iop.read_elems(4 * degree)
     iop.commit(h(words_bytes(final_raw)))
-    # Proof of work: the nonce mixed into the transcript must leave the next word's low POW_BITS zero.
-    iop.commit(words_bytes(iop.read_u32s(1)))
-    if iop.rng.random_bits(POW_BITS):
-        raise VerifyError("InvalidProof")
+    iop.check_pow(POW_BITS["query"])
     final_vals = [bb.from_mont(w) for w in final_raw]
     final_poly = [tuple(final_vals[j * degree + i] for j in range(4)) for i in range(degree)]
     fgen = bb.ROU_FWD[domain.bit_length() - 1]
@@ -369,7 +379,7 @@ def verify_receipt(receipt: dict, seal_bytes: bytes) -> list[tuple]:
     query's position and DEEP quotients."""
     if receipt["hashfn"] != HASHFN:
         raise VerifyError("InvalidHashSuite")
-    if receipt["fri"] != {"queries": QUERIES, "log_inv_rate": LOG_INV_RATE, "pow_bits": POW_BITS, "cap_log": CAP_LOG}:
+    if receipt["fri"] != {"queries": QUERIES, "log_inv_rate": LOG_INV_RATE, "cap_log": CAP_LOG, "pow": POW_BITS}:
         raise VerifyError("ReceiptFormatError")
     if receipt["proof_system_info"] != PROOF_SYSTEM_INFO.decode():
         raise VerifyError("ProofSystemInfoMismatch")

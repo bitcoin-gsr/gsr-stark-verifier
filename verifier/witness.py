@@ -43,11 +43,13 @@ def split_seal(seal_bytes: bytes, layout: Layout) -> dict:
         return b"".join(ref.digest(take(8)) for _ in range(n))
 
     s: dict = {"out": take(33), "code_top": digests(TOP), "data_top": digests(TOP), "accum_top": digests(TOP),
-               "check_top": digests(TOP), "coeff": take(layout.coeff_words), "fri_top": [], "queries": []}
-    for _ in range(3):
-        s["fri_top"].append(digests(TOP))
+               "check_top": digests(TOP), "pow_deep": take(2), "coeff": take(layout.coeff_words),
+               "pow_batch": take(2), "queries": []}
+    for r in range(3):
+        s[f"fri_top{r}"] = digests(TOP)
+        s[f"pow_fold{r}"] = take(2)
     s["final"] = take(4 * 64)
-    s["pow_nonce"] = take(1)
+    s["pow_query"] = take(2)
     for _ in range(ref.QUERIES):
         q: dict = {}
         for g in ("accum", "code", "data", "check"):

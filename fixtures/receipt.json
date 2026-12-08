@@ -6,12 +6,12 @@
     "journal_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "output": "836f175c62c0f353831665427e8b0b34f6d1d21902764daeb406c6b83db575b0",
     "post": "a3acc27117418996340b84e5a90f3ef4c49d22c79e44aad822ec9c313e1eb8e2",
-    "pre": "d6a1b3f2561e8a08e5a386c0e87415b17c3a2d274e3e638145419bdcc537c659",
+    "pre": "28aaa369563a07bcf4ba02c92996492712b0678c95f5e40e40ee759e6e453960",
     "sys_exit": 0,
     "user_exit": 0
   },
-  "claim_digest": "c0cb2c1120e9e3d03fa6a2d802b2e27dd678fd1455f2b806b4a53c69c53f030a",
-  "control_id": "239e90509055843091d90bd3166005f8f5cf5e0079c7986f953d000000000000",
+  "claim_digest": "6fb82473e34c821985c98d05df6675dfc55cc2e37ac2d20c1ca278900f6d8f82",
+  "control_id": "385a990aa1c8f3e50bfc7adde935b9d0cdf36913d2c3fe64f66d000000000000",
   "control_inclusion_proof": {
     "digests": [
       "0000000000000000000000000000000000000000000000000000000000000000",
@@ -25,16 +25,21 @@
     ],
     "index": 0
   },
-  "control_root": "0917c2bbb153de28cd26a5702459e5fca5071d3fd6c65421d0fa000000000000",
+  "control_root": "a830cc29252ed28f96c1ddeaca4ff09304058cd1f09ddc7afc5a000000000000",
   "fri": {
     "cap_log": 5,
-    "log_inv_rate": 4,
-    "pow_bits": 28,
+    "log_inv_rate": 7,
+    "pow": {
+      "batch": 35,
+      "deep": 16,
+      "fold": 31,
+      "query": 35
+    },
     "queries": 20
   },
   "hashfn": "sha-256-padded-t26",
   "inner_control_root": "a54dc85ac99f851c92d7c96d7318af41dbe7c0194edfcc37eb4d422a998c1f56",
   "journal": "",
   "proof_system_info": "RISC0_STARK:v1__",
-  "verifier_parameters": "da40c47ef0d1a6b802c9f87a230223e3f489d090d7c41f0e06afb5e37898cc3a"
+  "verifier_parameters": "ef5faf8f65491dcf6dd51bb11ddda09b29565021fbb06e5753762500d64bd5e2"
 }

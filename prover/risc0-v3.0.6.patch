@@ -100,7 +100,7 @@ index ebad19a0..a7415be4 100644
      };
  
 diff --git a/risc0/zkp/src/core/hash/mod.rs b/risc0/zkp/src/core/hash/mod.rs
-index c7516545..2e6c944f 100644
+index c7516545..8d7743af 100644
 --- a/risc0/zkp/src/core/hash/mod.rs
 +++ b/risc0/zkp/src/core/hash/mod.rs
 @@ -19,6 +19,7 @@ pub mod poseidon2;
@@ -111,21 +111,26 @@ index c7516545..2e6c944f 100644
  
  use alloc::{boxed::Box, rc::Rc, string::String};
  
-@@ -70,6 +71,13 @@ pub trait Rng<F: Field> {
+@@ -70,6 +71,18 @@ pub trait Rng<F: Field> {
  
      /// Get a cryptographically uniform extension field element
      fn random_ext_elem(&mut self) -> F::ExtElem;
 +
-+    /// Proof of work: the smallest nonce such that mixing `[nonce, 0, ..., 0]` into a copy of this RNG makes
-+    /// `random_bits(bits)` zero. `None` if this RNG does not support grinding.
-+    fn grind(&self, bits: usize) -> Option<u32> {
-+        let _ = bits;
-+        None
++    /// Proof of work: the least nonce whose digest (`pow_digest`), mixed into a copy of this RNG, makes `pow_ok`
++    /// hold.
++    fn grind(&self, _bits: usize) -> u64 {
++        unimplemented!("this hash suite has no proof of work")
++    }
++
++    /// Proof of work: whether the next two words, low word first, have their low `bits` bits zero. Never, for
++    /// a hash suite without proof of work.
++    fn pow_ok(&mut self, _bits: usize) -> bool {
++        false
 +    }
  }
  
  /// Responsible for constructing new Rngs.
-@@ -105,6 +113,7 @@ impl<F: Field> Clone for HashSuite<F> {
+@@ -105,6 +118,7 @@ impl<F: Field> Clone for HashSuite<F> {
  pub fn hash_suite_from_name(name: impl AsRef<str>) -> Option<HashSuite<BabyBear>> {
      match name.as_ref() {
          "sha-256" => Some(sha::Sha256HashSuite::new_suite()),
@@ -135,10 +140,10 @@ index c7516545..2e6c944f 100644
          #[cfg(feature = "prove")]
 diff --git a/risc0/zkp/src/core/hash/sha_padded.rs b/risc0/zkp/src/core/hash/sha_padded.rs
 new file mode 100644
-index 00000000..5969afaa
+index 00000000..6b6a8213
 --- /dev/null
 +++ b/risc0/zkp/src/core/hash/sha_padded.rs
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,221 @@
 +// Copyright 2026 RISC Zero, Inc.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -297,36 +302,42 @@ index 00000000..5969afaa
 +        F::ExtElem::random(self)
 +    }
 +
-+    /// Searched on all cores.
++    /// Searched on all cores. A try hashes only the new pool0, whose first eight bytes are the two words.
 +    #[cfg(feature = "std")]
-+    fn grind(&self, bits: usize) -> Option<u32> {
-+        use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
-+        let mask = (1u32 << bits) - 1;
-+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
-+        let found = AtomicU32::new(u32::MAX);
++    fn grind(&self, bits: usize) -> u64 {
++        use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
++        use sha2::Digest as _;
++        let mask = (1u64 << bits) - 1;
++        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
++        let found = AtomicU64::new(u64::MAX);
 +        std::thread::scope(|s| {
 +            for t in 0..threads {
 +                let found = &found;
 +                s.spawn(move || {
-+                    let mut r = self.clone();
++                    let mut block = [0u8; 2 * DIGEST_BYTES];
++                    block[DIGEST_BYTES..].copy_from_slice(self.pool1.as_bytes());
 +                    let mut n = t;
 +                    while n < found.load(Relaxed) {
-+                        *r.pool0 = *self.pool0;
-+                        *r.pool1 = *self.pool1;
-+                        r.inner_mix(&crate::pow_digest(n));
-+                        if r.next_u32() & mask == 0 {
++                        block[..DIGEST_BYTES].copy_from_slice(self.pool0.as_bytes());
++                        for (b, x) in block.iter_mut().zip(n.to_le_bytes()) {
++                            *b ^= x;
++                        }
++                        let hash = sha2::Sha256::digest(block);
++                        if u64::from_le_bytes(hash[..8].try_into().unwrap()) & mask == 0 {
 +                            found.fetch_min(n, Relaxed);
 +                            return;
 +                        }
-+                        match n.checked_add(threads) {
-+                            Some(m) => n = m,
-+                            None => return,
-+                        }
++                        n += threads;
 +                    }
 +                });
 +            }
 +        });
-+        Some(found.into_inner())
++        found.into_inner()
++    }
++
++    fn pow_ok(&mut self, bits: usize) -> bool {
++        let word = self.next_u32() as u64 | (self.next_u32() as u64) << 32;
++        word & ((1 << bits) - 1) == 0
 +    }
 +}
 +
@@ -380,10 +391,10 @@ index bdb2dc07..a6fac172 100644
      fn has_unified_memory(&self) -> bool;
  
 diff --git a/risc0/zkp/src/lib.rs b/risc0/zkp/src/lib.rs
-index de0ffeb5..27b99c54 100644
+index de0ffeb5..e5ca1d01 100644
 --- a/risc0/zkp/src/lib.rs
 +++ b/risc0/zkp/src/lib.rs
-@@ -52,3 +52,84 @@ pub const FRI_FOLD: usize = 1 << FRI_FOLD_PO2;
+@@ -52,3 +52,94 @@ pub const FRI_FOLD: usize = 1 << FRI_FOLD_PO2;
  
  /// FRI continues until the degree of the FRI polynomial reaches FRI_MIN_DEGREE
  const FRI_MIN_DEGREE: usize = 256;
@@ -406,43 +417,56 @@ index de0ffeb5..27b99c54 100644
 +        pub queries: usize,
 +        /// log2 of the inverse Reed-Solomon rate.
 +        pub log_inv_rate: usize,
-+        /// Proof-of-work bits ground before the query phase (0: none).
-+        pub pow_bits: usize,
 +        /// Every Merkle tree's top layer has at least 2^cap_log nodes, above RISC Zero's largest 2^i <= queries.
 +        pub cap_log: usize,
++        /// Proof-of-work bits ground before the DEEP point is drawn. Zero bits, here and below: no proof of work.
++        pub pow_deep: usize,
++        /// Proof-of-work bits ground before the FRI batching challenge.
++        pub pow_batch: usize,
++        /// Proof-of-work bits ground before each FRI folding challenge.
++        pub pow_fold: usize,
++        /// Proof-of-work bits ground before the queries.
++        pub pow_query: usize,
 +    }
 +
 +    /// RISC Zero v3.0.6.
 +    pub const STOCK: FriParams = FriParams {
 +        queries: super::QUERIES,
 +        log_inv_rate: 2,
-+        pow_bits: 0,
 +        cap_log: 0,
++        pow_deep: 0,
++        pow_batch: 0,
++        pow_fold: 0,
++        pow_query: 0,
 +    };
 +
-+    static CELLS: [AtomicUsize; 4] = [
++    static CELLS: [AtomicUsize; 7] = [
 +        AtomicUsize::new(STOCK.queries),
 +        AtomicUsize::new(STOCK.log_inv_rate),
-+        AtomicUsize::new(STOCK.pow_bits),
 +        AtomicUsize::new(STOCK.cap_log),
++        AtomicUsize::new(STOCK.pow_deep),
++        AtomicUsize::new(STOCK.pow_batch),
++        AtomicUsize::new(STOCK.pow_fold),
++        AtomicUsize::new(STOCK.pow_query),
 +    ];
++
++    fn cells(p: FriParams) -> [usize; 7] {
++        [p.queries, p.log_inv_rate, p.cap_log, p.pow_deep, p.pow_batch, p.pow_fold, p.pow_query]
++    }
 +
 +    /// The parameters in force.
 +    pub fn get() -> FriParams {
-+        FriParams {
-+            queries: CELLS[0].load(Relaxed),
-+            log_inv_rate: CELLS[1].load(Relaxed),
-+            pow_bits: CELLS[2].load(Relaxed),
-+            cap_log: CELLS[3].load(Relaxed),
-+        }
++        let [queries, log_inv_rate, cap_log, pow_deep, pow_batch, pow_fold, pow_query] =
++            core::array::from_fn(|i| CELLS[i].load(Relaxed));
++        FriParams { queries, log_inv_rate, cap_log, pow_deep, pow_batch, pow_fold, pow_query }
 +    }
 +
 +    /// Put `p` in force; returns the previous parameters.
 +    pub fn set(p: FriParams) -> FriParams {
 +        assert!(p.log_inv_rate >= 2, "the check polynomial needs INV_RATE >= {}", super::CHECK_PIECES);
-+        assert!(p.queries > 0 && p.pow_bits < 32);
++        assert!(p.queries > 0 && cells(p)[3..].iter().all(|&bits| bits < 64));
 +        let prev = get();
-+        for (cell, v) in CELLS.iter().zip([p.queries, p.log_inv_rate, p.pow_bits, p.cap_log]) {
++        for (cell, v) in CELLS.iter().zip(cells(p)) {
 +            cell.store(v, Relaxed);
 +        }
 +        prev
@@ -458,14 +482,11 @@ index de0ffeb5..27b99c54 100644
 +    1 << fri_params::get().log_inv_rate
 +}
 +
-+pub(crate) fn pow_bits() -> usize {
-+    fri_params::get().pow_bits
-+}
-+
-+/// The proof-of-work nonce as the digest mixed into the transcript: the nonce in word 0, zeros elsewhere.
-+pub(crate) fn pow_digest(nonce: u32) -> core::digest::Digest {
++/// A proof-of-work nonce (two words, low word first) as the digest mixed into the transcript: the nonce in words
++/// 0 and 1, zeros elsewhere.
++pub(crate) fn pow_digest(nonce: &[u32]) -> core::digest::Digest {
 +    let mut words = [0u32; core::digest::DIGEST_WORDS];
-+    words[0] = nonce;
++    words[..2].copy_from_slice(nonce);
 +    core::digest::Digest::from(words)
 +}
 diff --git a/risc0/zkp/src/merkle.rs b/risc0/zkp/src/merkle.rs
@@ -481,21 +502,21 @@ index 28485233..f79910e6 100644
          MerkleTreeParams {
              row_size,
 diff --git a/risc0/zkp/src/prove/fri.rs b/risc0/zkp/src/prove/fri.rs
-index c48b3de9..0e15a6e9 100644
+index c48b3de9..0548bf00 100644
 --- a/risc0/zkp/src/prove/fri.rs
 +++ b/risc0/zkp/src/prove/fri.rs
 @@ -20,8 +20,9 @@ use tracing::debug;
  use crate::{
      core::log2_ceil,
      hal::{Buffer, Hal},
-+    inv_rate, pow_bits, pow_digest,
++    fri_params, inv_rate,
      prove::{merkle::MerkleTreeProver, write_iop::WriteIOP},
 -    FRI_FOLD, FRI_MIN_DEGREE, INV_RATE, QUERIES,
 +    queries, FRI_FOLD, FRI_MIN_DEGREE,
  };
  
  struct ProveRoundInfo<H: Hal> {
-@@ -42,21 +43,21 @@ impl<H: Hal> ProveRoundInfo<H> {
+@@ -42,24 +43,25 @@ impl<H: Hal> ProveRoundInfo<H> {
          // Get the number of coefficients of the polynomial over the extension field.
          let size = coeffs.size() / ext_size;
          // Get a larger domain to interpolate over.
@@ -520,7 +541,11 @@ index c48b3de9..0e15a6e9 100644
          );
          // Send the merkle tree (as a commitment) to the virtual IOP verifier
          merkle.commit(iop);
-@@ -93,7 +94,7 @@ pub fn fri_prove<H: Hal, F>(
++        iop.grind(fri_params::get().pow_fold);
+         // Retrieve from the IOP verifier a random value to mix the polynomial slices.
+         let fold_mix = iop.random_ext_elem();
+         // Create a buffer to hold the mixture of slices.
+@@ -93,7 +95,7 @@ pub fn fri_prove<H: Hal, F>(
  {
      scope!("fri_prove");
      let ext_size = H::ExtElem::EXT_SIZE;
@@ -529,26 +554,11 @@ index c48b3de9..0e15a6e9 100644
      let mut rounds = Vec::new();
      let mut coeffs = coeffs.clone();
      while coeffs.size() / ext_size > FRI_MIN_DEGREE {
-@@ -111,9 +112,25 @@ pub fn fri_prove<H: Hal, F>(
+@@ -111,9 +113,10 @@ pub fn fri_prove<H: Hal, F>(
          let digest = hal.get_hash_suite().hashfn.hash_elem_slice(view);
          iop.commit(&digest);
      });
-+    // Proof of work: find a nonce whose mix leaves the next word's low pow_bits zero.
-+    let bits = pow_bits();
-+    if bits > 0 {
-+        scope!("grind");
-+        let nonce = iop
-+            .rng
-+            .grind(bits)
-+            .expect("this hash suite does not support proof of work");
-+        iop.write_u32_slice(&[nonce]);
-+        iop.commit(&pow_digest(nonce));
-+        assert_eq!(
-+            iop.random_bits(bits),
-+            0,
-+            "proof-of-work nonce does not meet the target"
-+        );
-+    }
++    iop.grind(fri_params::get().pow_query);
      // Do queries
      debug!("Doing Queries");
 -    for _ in 0..QUERIES {
@@ -587,7 +597,7 @@ index 9d28aeaf..f854443f 100644
              coeffs,
              count,
 diff --git a/risc0/zkp/src/prove/prover.rs b/risc0/zkp/src/prove/prover.rs
-index 1fbf29dc..505cb9d6 100644
+index 1fbf29dc..d6c4c792 100644
 --- a/risc0/zkp/src/prove/prover.rs
 +++ b/risc0/zkp/src/prove/prover.rs
 @@ -22,7 +22,6 @@ use crate::{
@@ -644,31 +654,86 @@ index 1fbf29dc..505cb9d6 100644
          // The next step is to convert the degree 4*n check polynomial into 4 degree n
          // polynomials so that f(x) = g0(x^4) + g1(x^4) x + g2(x^4) x^2 + g3(x^4)
          // x^3.  To do this, we normally would grab all the coefficients of f(x) =
+@@ -178,6 +207,7 @@ impl<'a, H: Hal> Prover<'a, H> {
+         let check_group = PolyGroup::new(self.hal, check_poly, H::CHECK_SIZE, self.cycles, "check");
+         check_group.merkle.commit(&mut self.iop);
+         tracing::debug!("checkGroup: {}", check_group.merkle.root());
++        self.iop.grind(crate::fri_params::get().pow_deep);
+ 
+         // Now pick a value for Z, which is used as the DEEP-ALI query point.
+         cfg_if::cfg_if! {
+@@ -268,6 +298,7 @@ impl<'a, H: Hal> Prover<'a, H> {
+ 
+             // Set the mix value, which is used for FRI batching.
+         });
++        self.iop.grind(crate::fri_params::get().pow_batch);
+ 
+         let mix = self.iop.random_ext_elem();
+         tracing::debug!("Mix = {mix:?}");
+diff --git a/risc0/zkp/src/prove/write_iop.rs b/risc0/zkp/src/prove/write_iop.rs
+index 18b52d5f..5dd24275 100644
+--- a/risc0/zkp/src/prove/write_iop.rs
++++ b/risc0/zkp/src/prove/write_iop.rs
+@@ -59,6 +59,18 @@ impl<F: Field> WriteIOP<F> {
+         self.rng.mix(message);
+     }
+ 
++    /// Proof of work: write and commit a nonce that leaves the low `bits` bits of the next two words zero.
++    pub fn grind(&mut self, bits: usize) {
++        if bits == 0 {
++            return;
++        }
++        let nonce = self.rng.grind(bits);
++        let nonce = [nonce as u32, (nonce >> 32) as u32];
++        self.write_u32_slice(&nonce);
++        self.commit(&crate::pow_digest(&nonce));
++        assert!(self.rng.pow_ok(bits), "proof-of-work nonce does not meet the target");
++    }
++
+     /// Get a cryptographically uniform u32
+     pub fn random_bits(&mut self, bits: usize) -> u32 {
+         self.rng.random_bits(bits)
 diff --git a/risc0/zkp/src/verify/fri.rs b/risc0/zkp/src/verify/fri.rs
-index 2eefff59..78d553ac 100644
+index 2eefff59..88e054cd 100644
 --- a/risc0/zkp/src/verify/fri.rs
 +++ b/risc0/zkp/src/verify/fri.rs
 @@ -24,8 +24,9 @@ use crate::{
          log2_ceil,
          ntt::{bit_reverse, interpolate_ntt},
      },
-+    inv_rate, pow_bits, pow_digest, queries,
++    fri_params, inv_rate, queries,
      verify::{merkle::MerkleTreeVerifier, read_iop::ReadIOP, VerificationError},
 -    FRI_FOLD, FRI_FOLD_PO2, FRI_MIN_DEGREE, INV_RATE, QUERIES,
 +    FRI_FOLD, FRI_FOLD_PO2, FRI_MIN_DEGREE,
  };
  
  /// VerifyRoundInfo contains the data against which the queries for a particular
-@@ -51,7 +52,7 @@ impl<'a, F: Field> VerifyRoundInfo<'a, F> {
-                 hashfn,
-                 domain,
-                 FRI_FOLD * F::ExtElem::EXT_SIZE,
+@@ -44,15 +45,17 @@ impl<'a, F: Field> VerifyRoundInfo<'a, F> {
+         in_domain: usize,
+     ) -> Result<Self, VerificationError> {
+         let domain = in_domain / FRI_FOLD;
++        let merkle = MerkleTreeVerifier::new(
++            iop,
++            hashfn,
++            domain,
++            FRI_FOLD * F::ExtElem::EXT_SIZE,
++            queries(),
++        )?;
++        iop.check_pow(fri_params::get().pow_fold)?;
+         Ok(VerifyRoundInfo {
+             domain,
+-            merkle: MerkleTreeVerifier::new(
+-                iop,
+-                hashfn,
+-                domain,
+-                FRI_FOLD * F::ExtElem::EXT_SIZE,
 -                QUERIES,
-+                queries(),
-             )?,
+-            )?,
++            merkle,
              mix: iop.random_ext_elem(),
          })
-@@ -104,7 +105,7 @@ where
+     }
+@@ -104,7 +107,7 @@ where
      {
          let mut degree: usize = self.tot_cycles;
          let hashfn = self.suite.hashfn.as_ref();
@@ -677,19 +742,11 @@ index 2eefff59..78d553ac 100644
          let mut domain = orig_domain;
          // Prep the folding verifiers
          let rounds_capacity = log2_ceil(degree.div_ceil(FRI_FOLD).div_ceil(FRI_FOLD_PO2));
-@@ -133,11 +134,20 @@ where
+@@ -133,11 +136,12 @@ where
              .read_field_elem_slice(F::ExtElem::EXT_SIZE * degree)?;
          let final_digest = hashfn.hash_elem_slice(final_coeffs);
          self.iop().commit(&final_digest);
-+        // Proof of work: the nonce mixed into the transcript must leave the next word's low pow_bits zero.
-+        let bits = pow_bits();
-+        if bits > 0 {
-+            let nonce = self.iop().read_u32s(1)?[0];
-+            self.iop().commit(&pow_digest(nonce));
-+            if self.iop().random_bits(bits) != 0 {
-+                return Err(VerificationError::InvalidProof);
-+            }
-+        }
++        self.iop().check_pow(fri_params::get().pow_query)?;
          // Get the generator for the final polynomial evaluations
          let gen = <F::Elem as RootsOfUnity>::ROU_FWD[log2_ceil(domain)];
          // Do queries
@@ -700,7 +757,7 @@ index 2eefff59..78d553ac 100644
              // Do the 'inner' verification for this index
              let mut goal = inner(pos)?;
 diff --git a/risc0/zkp/src/verify/mod.rs b/risc0/zkp/src/verify/mod.rs
-index e7ddb1a2..29c7b27d 100644
+index e7ddb1a2..ec5a9c61 100644
 --- a/risc0/zkp/src/verify/mod.rs
 +++ b/risc0/zkp/src/verify/mod.rs
 @@ -37,7 +37,7 @@ use crate::{
@@ -744,7 +801,7 @@ index e7ddb1a2..29c7b27d 100644
          ret += check_num * check_div.inv();
          ret
      }
-@@ -297,13 +297,13 @@ impl<'a, F: Field> Verifier<'a, F> {
+@@ -297,15 +297,16 @@ impl<'a, F: Field> Verifier<'a, F> {
          trace_if_enabled!("Poly mix: {poly_mix:?}");
  
          let hashfn = self.suite.hashfn.as_ref();
@@ -759,8 +816,19 @@ index e7ddb1a2..29c7b27d 100644
 +            crate::queries(),
          )?;
          trace_if_enabled!("Check merkle root: {}", check_merkle.root());
++        self.iop().check_pow(crate::fri_params::get().pow_deep)?;
  
-@@ -465,8 +465,9 @@ impl<'a, F: Field> Verifier<'a, F> {
+         // Get a pseudorandom DEEP query point
+         // See DEEP-ALI protocol from DEEP-FRI paper for details on DEEP query.
+@@ -384,6 +385,7 @@ impl<'a, F: Field> Verifier<'a, F> {
+         }
+ 
+         // Set the mix value, pseudorandom value used for FRI batching
++        self.iop().check_pow(crate::fri_params::get().pow_batch)?;
+         let mix = self.iop().random_ext_elem();
+         trace_if_enabled!("FRI mix = {mix:?}");
+ 
+@@ -465,8 +467,9 @@ impl<'a, F: Field> Verifier<'a, F> {
          let (&[po2], &[]) = po2_elem.to_u32_words().split_at(1) else {
              unreachable!("po2 elem is larger than u32");
          };
@@ -772,6 +840,30 @@ index e7ddb1a2..29c7b27d 100644
              return Err(VerificationError::ReceiptFormatError);
          }
          self.po2 = po2 as usize;
+diff --git a/risc0/zkp/src/verify/read_iop.rs b/risc0/zkp/src/verify/read_iop.rs
+index 762afe44..721ea337 100644
+--- a/risc0/zkp/src/verify/read_iop.rs
++++ b/risc0/zkp/src/verify/read_iop.rs
+@@ -80,6 +80,19 @@ impl<'a, F: Field> ReadIOP<'a, F> {
+         self.rng.mix(digest);
+     }
+ 
++    /// Proof of work: read and commit a nonce, which must leave the low `bits` bits of the next two words zero.
++    pub fn check_pow(&mut self, bits: usize) -> Result<(), VerificationError> {
++        if bits == 0 {
++            return Ok(());
++        }
++        let nonce = self.read_u32s(2)?;
++        self.commit(&crate::pow_digest(nonce));
++        if !self.rng.pow_ok(bits) {
++            return Err(VerificationError::InvalidProof);
++        }
++        Ok(())
++    }
++
+     /// Checks that the entire data of the IOP has been read.
+     pub fn verify_complete(&self) -> Result<(), VerificationError> {
+         if !self.proof.is_empty() {
 diff --git a/risc0/zkvm/src/host/recursion/prove/zkr.rs b/risc0/zkvm/src/host/recursion/prove/zkr.rs
 index 00a0bc9d..e3df682e 100644
 --- a/risc0/zkvm/src/host/recursion/prove/zkr.rs
@@ -804,10 +896,10 @@ index 00a0bc9d..e3df682e 100644
          "poseidon2" => &POSEIDON2_CONTROL_IDS,
          "sha-256" => &SHA256_CONTROL_IDS,
 diff --git a/risc0/zkvm/src/host/recursion/tests.rs b/risc0/zkvm/src/host/recursion/tests.rs
-index 51108aab..e1f6ee66 100644
+index 51108aab..05e85f5f 100644
 --- a/risc0/zkvm/src/host/recursion/tests.rs
 +++ b/risc0/zkvm/src/host/recursion/tests.rs
-@@ -577,3 +577,96 @@ fn union() {
+@@ -577,3 +577,105 @@ fn union() {
      }
      let _ = mmr.root().unwrap();
  }
@@ -821,13 +913,17 @@ index 51108aab..e1f6ee66 100644
 +fn gsr_fixture() {
 +    use risc0_zkp::{core::hash::sha_padded::SHA256_PADDED_T26, fri_params};
 +
-+    // The last proof's own parameters: 20 queries at rate 1/16 with 28 bits of proof of work. The segment, lift and
-+    // join proofs before it keep RISC Zero's.
++    // The last proof's own parameters: 20 queries at rate 1/128, with proof of work before the DEEP point, the FRI
++    // batching challenge, each FRI folding challenge and the queries. The segment, lift and join proofs before it
++    // keep RISC Zero's.
 +    let fri = fri_params::FriParams {
 +        queries: 20,
-+        log_inv_rate: 4,
-+        pow_bits: 28,
++        log_inv_rate: 7,
 +        cap_log: 5,
++        pow_deep: 16,
++        pow_batch: 35,
++        pow_fold: 31,
++        pow_query: 35,
 +    };
 +
 +    let (journal, segments) = BUSY_LOOP_SEGMENTS.clone();
@@ -874,8 +970,13 @@ index 51108aab..e1f6ee66 100644
 +        "fri": {
 +            "queries": fri.queries,
 +            "log_inv_rate": fri.log_inv_rate,
-+            "pow_bits": fri.pow_bits,
 +            "cap_log": fri.cap_log,
++            "pow": {
++                "deep": fri.pow_deep,
++                "batch": fri.pow_batch,
++                "fold": fri.pow_fold,
++                "query": fri.pow_query,
++            },
 +        },
 +        "control_id": receipt.control_id.to_string(),
 +        "control_inclusion_proof": {
