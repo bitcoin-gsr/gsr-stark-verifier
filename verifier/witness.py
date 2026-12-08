@@ -2,7 +2,8 @@
 
 The split is a fixed re-chunking of the seal (every seal word lands in exactly one item, in order), so the Script
 checks each item's exact size and exact consumption of the stack instead of re-parsing the seal. A commitment digest
-is 32 bytes in the seal, zero after the first `reference.DIGEST`; the items hold only those first bytes.
+is 32 bytes in the seal, zero after the first `reference.DIGEST`; the items hold only those first bytes. The
+witness then leaves out each FRI row's queried element (`fri_row`).
 """
 import struct
 

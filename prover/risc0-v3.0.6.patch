@@ -135,10 +135,10 @@ index c7516545..2e6c944f 100644
          #[cfg(feature = "prove")]
 diff --git a/risc0/zkp/src/core/hash/sha_padded.rs b/risc0/zkp/src/core/hash/sha_padded.rs
 new file mode 100644
-index 00000000..fb31a83d
+index 00000000..5969afaa
 --- /dev/null
 +++ b/risc0/zkp/src/core/hash/sha_padded.rs
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,215 @@
 +// Copyright 2026 RISC Zero, Inc.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -259,39 +259,6 @@ index 00000000..fb31a83d
 +        self.pool1 = hash_pair_padded(&self.pool0, &self.pool1);
 +        self.pool_used = 0;
 +    }
-+
-+    /// The smallest nonce such that mixing `[nonce, 0, ..., 0]` leaves the next word's low `bits` zero,
-+    /// searched on all cores.
-+    #[cfg(feature = "std")]
-+    pub fn grind_nonce(&self, bits: usize) -> u32 {
-+        use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
-+        let mask = (1u32 << bits) - 1;
-+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
-+        let found = AtomicU32::new(u32::MAX);
-+        std::thread::scope(|s| {
-+            for t in 0..threads {
-+                let found = &found;
-+                s.spawn(move || {
-+                    let mut r = self.clone();
-+                    let mut n = t;
-+                    while n < found.load(Relaxed) {
-+                        *r.pool0 = *self.pool0;
-+                        *r.pool1 = *self.pool1;
-+                        r.inner_mix(&crate::pow_digest(n));
-+                        if r.next_u32() & mask == 0 {
-+                            found.fetch_min(n, Relaxed);
-+                            return;
-+                        }
-+                        match n.checked_add(threads) {
-+                            Some(m) => n = m,
-+                            None => return,
-+                        }
-+                    }
-+                });
-+            }
-+        });
-+        found.into_inner()
-+    }
 +}
 +
 +impl RngCore for PaddedShaRng {
@@ -330,9 +297,36 @@ index 00000000..fb31a83d
 +        F::ExtElem::random(self)
 +    }
 +
++    /// Searched on all cores.
 +    #[cfg(feature = "std")]
 +    fn grind(&self, bits: usize) -> Option<u32> {
-+        Some(self.grind_nonce(bits))
++        use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
++        let mask = (1u32 << bits) - 1;
++        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
++        let found = AtomicU32::new(u32::MAX);
++        std::thread::scope(|s| {
++            for t in 0..threads {
++                let found = &found;
++                s.spawn(move || {
++                    let mut r = self.clone();
++                    let mut n = t;
++                    while n < found.load(Relaxed) {
++                        *r.pool0 = *self.pool0;
++                        *r.pool1 = *self.pool1;
++                        r.inner_mix(&crate::pow_digest(n));
++                        if r.next_u32() & mask == 0 {
++                            found.fetch_min(n, Relaxed);
++                            return;
++                        }
++                        match n.checked_add(threads) {
++                            Some(m) => n = m,
++                            None => return,
++                        }
++                    }
++                });
++            }
++        });
++        Some(found.into_inner())
 +    }
 +}
 +
@@ -779,10 +773,10 @@ index e7ddb1a2..29c7b27d 100644
          }
          self.po2 = po2 as usize;
 diff --git a/risc0/zkvm/src/host/recursion/prove/zkr.rs b/risc0/zkvm/src/host/recursion/prove/zkr.rs
-index 00a0bc9d..9d464194 100644
+index 00a0bc9d..e3df682e 100644
 --- a/risc0/zkvm/src/host/recursion/prove/zkr.rs
 +++ b/risc0/zkvm/src/host/recursion/prove/zkr.rs
-@@ -17,11 +17,27 @@ use risc0_circuit_recursion::{
+@@ -17,11 +17,25 @@ use risc0_circuit_recursion::{
      control_id::{BN254_IDENTITY_CONTROL_ID, POSEIDON2_CONTROL_IDS, SHA256_CONTROL_IDS},
      prove::Program,
  };
@@ -790,7 +784,7 @@ index 00a0bc9d..9d464194 100644
 +use risc0_zkp::{
 +    core::{
 +        digest::Digest,
-+        hash::{hash_suite_from_name, sha_padded::SHA256_PADDED_T26},
++        hash::sha_padded::{TruncatedSha256HashSuite, SHA256_PADDED_T26},
 +    },
 +    MAX_CYCLES_PO2, MIN_CYCLES_PO2,
 +};
@@ -802,9 +796,7 @@ index 00a0bc9d..9d464194 100644
 +    // program itself. This is the same computation `cargo xtask bootstrap` runs to fill the tables.
 +    if hashfn == SHA256_PADDED_T26 {
 +        let program = risc0_circuit_recursion::prove::zkr::get_zkr(name, RECURSION_PO2)?;
-+        let suite = hash_suite_from_name(hashfn)
-+            .ok_or_else(|| anyhow!("unsupported hash function: {hashfn}"))?;
-+        let control_id = program.compute_control_id(suite)?;
++        let control_id = program.compute_control_id(TruncatedSha256HashSuite::new_suite())?;
 +        return Ok((program, control_id));
 +    }
 +

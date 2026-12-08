@@ -94,16 +94,11 @@ class Rng:
         self.p0, self.used = p0, 0
 
     def mix(self, digest: V) -> None:
-        """pool0 ^= `digest` zero-padded to 32 bytes, then step. XOR pads its shorter operand with zeros; the 01
-        byte keeps the result 33 bytes long whatever pool0 ends in."""
+        """pool0 ^= `digest` zero-padded to 32 bytes, then step. XOR keeps its longer operand's size."""
         a = self.a
         a.roll(self.p0)
-        a.push(b"\x01")
-        a.op("CAT", 2, V())
         a.roll(digest)
-        a.op("XOR", 2, V())
-        a.push(32)
-        self.p0 = a.op("LEFT", 2, V("pool0")).top()
+        self.p0 = a.op("XOR", 2, V("pool0")).top()
         self.step()
 
     def word(self) -> V:
@@ -469,8 +464,6 @@ class Gen:
                 a.substr(60 * j, 60)
                 a.op("CAT", 2, V())
             row = a.relabel(V(f"fri{r}"))
-            a.drop(tail)
-            a.drop(gw)
             path = a.roll(items[f"fri{r}_path"])
             self.size_check(a, path, D * FRI_LEVELS[r])
             self.merkle(a, row, path, FRI_LEVELS[r], bits, pv[f"fri_top{r}"], fri_toff[r])

@@ -68,9 +68,9 @@ def index(name: str) -> int:
     return len(WITNESS) - len(g.SETUP_ITEMS) - 1 - g.QUERY_ITEMS.index(name)
 
 
-def changed(name: str, edit) -> list[bytes]:
-    i = index(name)
-    return WITNESS[:i] + [edit(WITNESS[i])] + WITNESS[i + 1:]
+def changed(name: str, edit, witness: list[bytes] | None = None) -> list[bytes]:
+    i, witness = index(name), witness or WITNESS
+    return witness[:i] + [edit(witness[i])] + witness[i + 1:]
 
 
 def words(b: bytes) -> list[int]:
@@ -91,11 +91,21 @@ def plus_p(b: bytes, i: int) -> bytes:
 
 
 def plus_one(b: bytes, first: int, count: int = 1) -> bytes:
-    """Words first..first+count-1 plus one, mod P. On an FRI row item (15 words per lane: the queried element is
-    not in the witness) with count 15, the fold of the row moves, and with it the next round's goal."""
+    """Words first..first+count-1 plus one, mod P."""
     w = words(b)
     w[first:first + count] = [(x + 1) % P for x in w[first:first + count]]
     return struct.pack(f"<{len(w)}I", *w)
+
+
+def goal_plus_one(lane: int, rounds: int) -> list[bytes]:
+    """Query 0 with its first FRI goal, and the goals of the next `rounds` rounds, plus one in `lane`. DEEP hint 0
+    moves the first goal. The script puts each goal into its row as the queried element; adding the same to the
+    lane's 15 other words (an FRI row item has 15 words per lane) moves the whole row by a constant, and so its
+    fold, the next goal, by the same constant in the same lane."""
+    witness = changed("hints", lambda b: plus_one(b, lane))
+    for r in range(rounds):
+        witness = changed(f"fri{r}", lambda b: plus_one(b, 15 * lane, 15), witness)
+    return witness
 
 
 def last_changed(hex_digest: str, n_bytes: int) -> str:
@@ -179,12 +189,10 @@ WITNESS_CASES = {
     **{f"{n} row": (changed(n, flip_word), f"merkle:{n}") for n in MERKLE_ROWS},
     **{f"DEEP hint {c}": (changed("hints", lambda b, c=c: flip_word(b, 4 * c)), f"deep:{c}")
        for c in range(g.CHECK_COMBO + 1)},
-    # One lane at a time. The goal a hint or row leads to goes into the next FRI row, or is compared with the
-    # final polynomial, so that row's Merkle check or the final check must reject a goal moved in any one lane.
-    **{f"DEEP hint 0 plus one in lane {k}": (changed("hints", lambda b, k=k: plus_one(b, k)), "merkle:fri0")
-       for k in range(4)},
-    **{f"fri{r} row shifted in lane {k}": (changed(f"fri{r}", lambda b, k=k: plus_one(b, 15 * k, 15)), label)
-       for r, label in enumerate(["merkle:fri1", "merkle:fri2", "final"]) for k in range(4)},
+    # One lane at a time: each goal goes into an FRI row, and the last is compared with the final polynomial, so
+    # that row's Merkle check or the final check must reject a goal moved in any one lane.
+    **{f"goal {r} plus one in lane {k}": (goal_plus_one(k, r), label)
+       for r, label in enumerate(["merkle:fri0", "merkle:fri1", "merkle:fri2", "final"]) for k in range(4)},
 }
 # No case targets z4 (z^4 outside the base field): no change to the proof moves the out-of-domain point there.
 UNTARGETED = {"z4"}

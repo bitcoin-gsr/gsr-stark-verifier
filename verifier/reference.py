@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROOF_SYSTEM_INFO = b"RISC0_STARK:v1__"
 HASHFN = "sha-256-padded-t26"
 # The last proof's parameters (RISC Zero's own: 50 queries, rate 1/4, no proof of work, top layers of 32 nodes,
-# 32-byte digests). They give 107 conjectured bits of security; see the README for the proven bound.
+# 32-byte digests). tools/soundness.py computes the soundness they give.
 QUERIES = 20
 LOG_INV_RATE = 4
 POW_BITS = 28  # proof-of-work bits ground before the queries are drawn

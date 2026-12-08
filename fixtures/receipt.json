@@ -6,11 +6,11 @@
     "journal_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "output": "836f175c62c0f353831665427e8b0b34f6d1d21902764daeb406c6b83db575b0",
     "post": "a3acc27117418996340b84e5a90f3ef4c49d22c79e44aad822ec9c313e1eb8e2",
-    "pre": "139da85790e4d452b0a3b9e4d64cd629f2ec50de839700ee944f3a792cdd75bb",
+    "pre": "d6a1b3f2561e8a08e5a386c0e87415b17c3a2d274e3e638145419bdcc537c659",
     "sys_exit": 0,
     "user_exit": 0
   },
-  "claim_digest": "a6da4b811ea081269f4c93618883f8c997bc51e2f0a1fe4f6029f2fc82d11176",
+  "claim_digest": "c0cb2c1120e9e3d03fa6a2d802b2e27dd678fd1455f2b806b4a53c69c53f030a",
   "control_id": "239e90509055843091d90bd3166005f8f5cf5e0079c7986f953d000000000000",
   "control_inclusion_proof": {
     "digests": [

@@ -9,7 +9,6 @@ import re
 from script import OPS, V
 
 NAMES = {v: k for k, v in OPS.items()}
-OPAQUE = {"IF", "PICK", "ROLL"}  # instructions the check takes only as `raw` lines
 
 
 def tokens(code: bytes) -> list[str]:
@@ -53,12 +52,7 @@ def write(entry: tuple, name: Names) -> str:
     ops, res, ins = [name(v) for v in operands], [name(v) for v in results], tokens(code)
     if code == bytes([OPS["DROP"]]) and not results:
         return f"drop {ops[0]}"
-    raw = "raw " if OPAQUE & set(ins) else ""
-    if raw:
-        # A raw line consumes its operands: an item it leaves in place comes back as a new value.
-        for i, v in enumerate(results):
-            if res[i] in ops:
-                res[i] = name.names[id(v.value())] = res[i] + "r"
+    raw = "raw " if "IF" in ins else ""  # the check takes a branch only as a `raw` line
     return f"{raw}{''.join(r + ' ' for r in res)}= {' '.join(ops + [':'] + ins)}"
 
 

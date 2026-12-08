@@ -5,10 +5,10 @@ A port of RISC Zero v3.0.6's calculator (risc0/zkp/src/prove/soundness.rs) with 
 proof-of-work bits as arguments, where the calculator has constants. It sums the errors of the permutation
 argument, of FRI with its batching of all trace and check columns, and of DEEP-ALI, under three assumptions:
 
-    proven    FRI in the list-decoding regime (up to 1 - sqrt(rate)), with the Johnson parameter m >= 3 that
-              gives the most bits (RISC Zero fixes m = 16)
-    strict    Conjecture 8.4 of Proximity Gaps (ePrint 2020/654) and Conjecture 2.3 of DEEP-FRI, eta = 0.05
-    toy       ethSTARK's toy problem conjecture: every query counts for log2(1/rate) bits
+    proven          FRI in the list-decoding regime (up to 1 - sqrt(rate)), with the Johnson parameter m >= 3
+                    that gives the most bits (RISC Zero fixes m = 16)
+    proximity gaps  Conjecture 8.4 of Proximity Gaps (ePrint 2020/654) and Conjecture 2.3 of DEEP-FRI, eta = 0.05
+    toy problem     ethSTARK's conjecture: every query counts for log2(1/rate) bits
 
 The proof of work divides the query-phase error by 2^bits and nothing else. The hash is not part of the model:
 26-byte digests have 104 bits of collision resistance.
@@ -24,10 +24,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "verifier"))
 
 import reference as ref  # noqa: E402
+from witness import PO2  # noqa: E402
 
-PO2 = 18  # the recursion circuit's trace length
 FIELD = float(ref.P) ** 4
-FOLD, MIN_DEGREE, MAX_DEGREE, ETA = 16, 256, 5, 0.05
+FOLD, MIN_DEGREE, MAX_DEGREE, ETA = ref.FRI_FOLD, ref.FRI_MIN_DEGREE, 5, 0.05
 
 
 def bits(queries: int, log_inv_rate: int, pow_bits: int) -> dict[str, float]:
@@ -56,9 +56,9 @@ def bits(queries: int, log_inv_rate: int, pow_bits: int) -> dict[str, float]:
         return total(1 - alpha, gap, (m_plus + 0.5) / rho_plus ** 0.5, m)
 
     theta = 1 - rho - ETA
-    strict = total(theta, n_trace * domain / (ETA * rho * FIELD), domain / (1 - rho_plus - theta), 16)
+    gaps = total(theta, n_trace * domain / (ETA * rho * FIELD), domain / (1 - rho_plus - theta), 16)
     toy = -math.log2(plonk + 1 / FIELD + rho ** queries / 2.0 ** pow_bits)
-    return {"proven": max(proven(m) for m in range(3, 100)), "strict": strict, "toy": toy}
+    return {"proven": max(proven(m) for m in range(3, 100)), "proximity gaps": gaps, "toy problem": toy}
 
 
 if __name__ == "__main__":

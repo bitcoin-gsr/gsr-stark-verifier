@@ -4,8 +4,8 @@ This repository verifies one RISC Zero STARK proof inside one Bitcoin transactio
 succinct receipt whose last recursion layer is re-proved with [parameters chosen for a small proof](#proof-parameters):
 20 FRI queries at rate 1/16, 28 bits of proof of work and 26-byte digests. The verifier is a Tapleaf 0xC2 script,
 which runs under the Great Script Restoration (GSR) proposals: the BIP 440 varops budget, the opcodes BIP 441
-restores, and the reusable-macros draft. The spend weighs **150,442 WU**, uses **994,202,552 varops** of its
-1,503,920,000 budget, is accepted under standard policy and is mined on regtest. With RISC Zero's own parameters
+restores, and the reusable-macros draft. The spend weighs **150,424 WU**, uses **995,928,912 varops** of its
+1,503,740,000 budget, is accepted under standard policy and is mined on regtest. With RISC Zero's own parameters
 the same verifier's spend weighs 281,308 WU (`main`, commit `48bf0d9`).
 
 > **Warning: research code. Do not use it in production.**
@@ -29,14 +29,14 @@ The complete transaction (one input, one output) was metered by Core's interpret
 
 | | plain | `gsr compress` (default) |
 |---|---:|---:|
-| Script | 110,222 B | 51,676 B |
+| Script | 110,158 B | 51,658 B |
 | Witness | 313 items, 97,777 B | same |
-| Transaction weight | 208,990 WU | **150,442 WU** |
-| Varops used / budget | 961,653,452 / 2,089,400,000 (46%) | **994,202,552** / 1,503,920,000 (66%) |
-| Unrolled script (limit 4,000,000 B) | 2,287,643 B | 2,287,643 B |
-| Macro references visited | 15,538 | 81,838 |
+| Transaction weight | 208,926 WU | **150,424 WU** |
+| Varops used / budget | 961,473,312 / 2,088,760,000 (46%) | **995,928,912** / 1,503,740,000 (66%) |
+| Unrolled script (limit 4,000,000 B) | 2,287,408 B | 2,287,408 B |
+| Macro references visited | 15,538 | 88,278 |
 | Peak stack + altstack entries (limit 32,768) | 1,804 | 1,804 |
-| Peak stack + altstack bytes | 255,743 | 255,743 |
+| Peak stack + altstack bytes | 255,741 | 255,741 |
 | Largest element | 16,384 B | 16,384 B |
 | SHA-256 calls | 2,346 | 2,346 |
 
@@ -66,9 +66,9 @@ it, the recursion circuit and the inner control root are RISC Zero's.
 | Soundness, conjectured (toy problem) | 99.8 bits | 102.4 bits |
 | Seal | 222,668 B | 109,352 B |
 | Witness | 762 items, 227,725 B | 313 items, 97,777 B |
-| Script, compressed | 51,483 B | 51,676 B |
-| Spend | 281,308 WU | **150,442 WU** |
-| Varops | 1,553,766,101 | 994,202,552 |
+| Script, compressed | 51,483 B | 51,658 B |
+| Spend | 281,308 WU | **150,424 WU** |
+| Varops | 1,553,766,101 | 995,928,912 |
 
 **Why these.** The queries were 91% of RISC Zero's seal, so the parameters are chosen to need fewer of them. A
 query here costs 4,002 witness bytes: 2,470 of Merkle paths, 720 of FRI rows, 716 of trace rows and 96 of DEEP
@@ -81,10 +81,11 @@ calculator (`risc0/zkp/src/prove/soundness.rs`) with the queries, the rate and t
 adds up the errors of the permutation argument, of FRI with its batching of all 167 trace and check polynomials
 into one, and of DEEP-ALI, under three assumptions:
 
-- **Proven:** FRI's list-decoding bound, with the Johnson parameter `m ≥ 3` that gives the most bits (RISC Zero
-  fixes 16, which gives it 46.0). Here the field sets this figure, not the queries: the commit-phase error grows
-  with the square of the domain, and the degree-4 extension of BabyBear has 124 bits. More queries or more proof
-  of work cannot raise it, and 16 queries would still give 54.7.
+- **Proven:** FRI's list-decoding bound, with the Johnson parameter `m ≥ 3` that gives the most bits: 12 for
+  RISC Zero's parameters and 3 for these. RISC Zero fixes 16, which gives 46.0 and 39.5. Here the field sets
+  this figure, not the queries: the commit-phase error grows with the square of the domain, and the degree-4
+  extension of BabyBear has 124 bits. More queries or more proof of work cannot raise it, and 16 queries would
+  still give 54.7.
 - **Conjectured, proximity gaps:** Conjecture 8.4 of [ePrint 2020/654](https://eprint.iacr.org/2020/654) and
   Conjecture 2.3 of DEEP-FRI. The field and the domain set this one too, so the larger domain costs 2.3 bits.
 - **Conjectured, toy problem:** ethSTARK's conjecture, which RISC Zero's own target uses: a query counts for
@@ -96,10 +97,11 @@ The proof of work divides the query-phase error by 2^28 under all three. Three t
   figure above it.
 - The layers below. The receipt is no stronger than its weakest proof, and the segment, lift and join proofs
   have RISC Zero's parameters.
-- Newer bounds, which were not checked. For FRI alone, without batching and with `m = 3`, Theorem 1 of
-  [ePrint 2024/1161](https://eprint.iacr.org/2024/1161) gives 99 conjectured and 37 proven bits for RISC Zero's
-  parameters, and 107 and 61 for these. The calculator's proven figures differ because it charges the batching
-  (7.4 bits) and chooses `m`.
+- Bounds newer than the calculator's, which were not checked.
+
+As a cross-check, Theorem 1 of [ePrint 2024/1161](https://eprint.iacr.org/2024/1161) covers FRI alone, without
+batching and with `m = 3`. It gives 37 proven bits for RISC Zero's parameters and 61 for these. The calculator
+gets 46.8 for RISC Zero's by choosing `m = 12`, and 55.2 for these after charging 7.4 bits for the batching.
 
 **Prover.** The last proof's domain is four times larger, and the nonce search takes 2^28 attempts on average.
 
@@ -118,12 +120,12 @@ operations, compresses the leaf and verifies it. Every row below was verified, m
 
 | | Script | Spend | Varops |
 |---|---:|---:|---:|
-| This generator, `gsr compress` | 51,676 B | **150,442 WU** | 994,202,552 |
-| `gsr build` (shared sub, the default) | 63,966 B | 162,732 WU | 987,378,764 |
-| `gsr build --subs placed` | 68,451 B | 167,219 WU | 942,306,032 |
+| This generator, `gsr compress` | 51,658 B | **150,424 WU** | 995,928,912 |
+| `gsr build` (shared sub, the default) | 63,757 B | 162,523 WU | 986,849,063 |
+| `gsr build --subs placed` | 68,319 B | 167,087 WU | 941,960,774 |
 
-- **Unrolled size:** the tool's unrolled script is smaller, 2,222,104 B against 2,287,643 B.
-- **Compression:** its stack code varies more from one place to the next, so it compresses to 12,290 B more.
+- **Unrolled size:** the tool's unrolled script is smaller, 2,221,954 B against 2,287,408 B.
+- **Compression:** its stack code varies more from one place to the next, so it compresses to 12,099 B more.
 - **Varops:** the spend uses 66% of its varops budget, so its weight is set by its bytes. The placed calls save
   varops, but that does not lower the weight.
 - **Build time:** a build takes about 3 minutes.
@@ -172,8 +174,6 @@ above. This suite is RISC Zero's SHA-256 suite with FIPS 180-4 padding and with 
 first 26 bytes: a Merkle node is `SHA256(preimage)[..26]`, which `OP_SHA256` and `OP_LEFT` recompute, and the
 transcript keeps full SHA-256. The seal still stores digests in 32 bytes; the last six must be zero and stay out
 of the witness. Stock RISC Zero hashes with the bare compression function, which Script cannot reproduce.
-The patched native verifier checks the zero tails in the seal but not in the control-ID path; the reference
-verifier checks both.
 
 ## How the script works
 
@@ -187,7 +187,7 @@ gives the whole verifier:
    mix, combined coefficients, DEEP denominators, FRI round mixes and the final polynomial. Last, it checks the
    proof of work and cuts the 20 query positions from the transcript. The queries read the shared values where
    setup left them, so every query sees the same fixed block.
-2. **Queries** (`Gen.query_body`). The 8,793-byte query body is declared once as a macro. It is called 20 times,
+2. **Queries** (`Gen.query_body`). The 8,784-byte query body is declared once as a macro. It is called 20 times,
    once per query position taken from the transcript. Each call consumes its 15 witness items.
 3. **Field arithmetic** ([`verifier/field.py`](verifier/field.py), [`verifier/packed.py`](verifier/packed.py)).
    A BabyBear⁴ element is one integer with four 96-bit lanes, so an extension multiplication is one `OP_MUL`
@@ -206,7 +206,7 @@ combination, as in `merkle:data` or `deep:2`. There are 60 labels. Tests can dis
 which one rejects a bad witness; the verifier disables none.
 
 The generator makes two passes. The first counts how often each value is read. The second turns each value's last
-read into a `ROLL`. Without the second pass, the plain script would be 136,063 B and weigh 234,831 WU.
+read into a `ROLL`. Without the second pass, the plain script would be 135,999 B and weigh 234,767 WU.
 
 [`verifier/reference.py`](verifier/reference.py) is a pure-Python port of RISC Zero's verifier. It is the
 specification the generator follows, and it computes the DEEP hints. The script is stricter in three places: it
@@ -274,10 +274,10 @@ must fail. Every label but `z4` is targeted, so each check rejects something on 
   (`range:<item>`, 11);
 - a flipped word in each of query 0's four trace rows and three FRI rows (`merkle:<row>`, 7), plus seal changes to
   query 0's accum Merkle path and the last query's FRI path;
-- a flipped word in each of query 0's six DEEP hints (`deep:<combination>`); the first hint plus one in each
-  lane, which moves the value the script puts into the first FRI row (`merkle:fri0`);
-- query 0's FRI rows of rounds 0, 1 and 2 plus one in each lane, which moves the folded value that goes into the
-  next round's row (`merkle:fri1`, `merkle:fri2`) or is compared with the final polynomial (`final`);
+- a flipped word in each of query 0's six DEEP hints (`deep:<combination>`);
+- query 0's FRI value plus one in each lane: through the first hint for the value put into the first FRI row
+  (`merkle:fri0`), and carried through one, two and three folds, by adding the same to the rows, for the values
+  put into the later rows (`merkle:fri1`, `merkle:fri2`) and compared with the final polynomial (`final`);
 - seal changes to `po2` (`po2`), to the first and last words of the inner control root and of the claim digest in
   the output globals (`outputs`), to the code commitment (`code root`) and to the out-of-domain coefficients
   (`constraint`); an FRI commitment, the final polynomial and the nonce change the proof-of-work word, and a
@@ -288,10 +288,11 @@ must fail. Every label but `z4` is targeted, so each check rejects something on 
 
 The reference verifier must reject every seal, statement and inclusion-proof case. Each single-check script must
 accept the valid witness. A missing item must fail on an empty stack and an extra item on the final one-item rule.
-A nonzero digest tail, which the witness leaves out, must be rejected by the reference verifier in the seal and
-by the generator in the statement. No case targets `z4`: no change to the proof moves the out-of-domain point into
-the base field. The width of the proof-of-work mask is pinned from both sides, but not exactly: the weak nonce
-shows it is more than 20 bits, and the fixture's proof-of-work word `0x70000000` shows it is at most 28.
+A nonzero digest tail, which the witness leaves out, must be rejected by the reference verifier and the witness
+builder in the seal, and by the generator in the statement. No case targets `z4`: no change to the proof moves
+the out-of-domain point into the base field. The width of the proof-of-work mask is pinned from both sides, but
+not exactly: the weak nonce shows it is more than 20 bits, and the fixture's proof-of-work word `0x90000000`
+shows it is at most 28.
 
 Cases for the pinned statement run against the plain script and, after `tools/run.py`, against the compressed one;
 the other-statement cases and the single-check scripts are plain only.
@@ -316,9 +317,8 @@ repository's two patches to RISC Zero v3.0.6 cut down to what the fixture needs.
   need it.
 
 The guest needs the RISC Zero toolchain (`rzup`). The build takes about 12 minutes and the fixture test one to
-two minutes on 14 cores. The patched prover's soundness log and its `circuit_debug` block still assume RISC
-Zero's parameters. The build downloads `recursion_zkr.zip`; if the download fails, set `RECURSION_SRC_PATH` to a
-copy with SHA-256 `744b999f0a35b3c86753311c7efb2a0054be21727095cf105af6ee7d3f4d8849`.
+two minutes on 14 cores. The build downloads `recursion_zkr.zip`; if the download fails, set
+`RECURSION_SRC_PATH` to a copy with SHA-256 `744b999f0a35b3c86753311c7efb2a0054be21727095cf105af6ee7d3f4d8849`.
 
 A regenerated receipt has the same control ID, control root, inner control root, post state and witness item
 sizes. The guest's image ID (`claim.pre`) depends on how the guest ELF was built, and the guest links the patched
@@ -350,7 +350,7 @@ tools/      build.sh, run.py, node.py (Taproot spend, evalscript, regtest), mete
             extract_circuit.py, soundness.py (the soundness figures)
 tests/      test_verifier.py
 prover/     risc0-v3.0.6.patch
-reports/    measured runs: plain.json, compress.json, gsr-build.json
+reports/    measured runs: plain.json, compress.json, gsr-build.json, gsr-build-placed.json
 ```
 
 ## Changes to the generator
@@ -393,16 +393,16 @@ The source repository measured 388,398 WU for its plain script on the older `gsr
 - **No altstack copy.** The queries read setup's values in place instead of a compacted copy.
 - **Labelled checks**, so tests can show which check rejects each case.
 
-The proof parameters changed these things in the script, which is 193 B larger compressed than on `main`:
+The proof parameters changed these things in the script, which is 175 B larger compressed than on `main`:
 
 - **Proof of work**: one size check, one transcript mix and one masked comparison.
 - **26-byte digests**: `26 LEFT` after every commitment hash, and tree-top offsets in steps of 26. The transcript
-  mixes a digest with one `XOR`, which pads the shorter operand with zeros.
+  mixes a digest with one `XOR`, which keeps the longer operand's size.
 - **Power tables for 22-bit positions.** Every domain size is now 2 modulo 4 bits, so the powers of a domain
   generator come from one 4-entry table for the position's low two bits and a 16-entry table for each nibble above.
 - **FRI rows without the queried element.** The script puts the value it computed into the row before the Merkle
-  check, which replaces the comparison of that element with the value. This saves 48 witness bytes per query and
-  about 990 WU in all.
+  check, which replaces the comparison of that element with the value. This saves 54 witness bytes per query, 48
+  of data and 6 of item lengths, and 1,006 WU in all.
 
 ## What was cut from the source repository, and why
 
@@ -428,7 +428,7 @@ The goal was to keep only the verifier, so a reader can follow it in one sitting
 - **Meter and transaction tooling.** The C++ meter and its stage snapshots and opcode histograms are reduced to
   stack peaks and SHA-256 counts. Core's Python functional-test framework is replaced by about 100 lines of
   standard-library Taproot code. The `bitcoin` submodule is replaced by a pinned commit in `tools/build.sh`.
-- **RISC Zero patch.** Upstream's two patches (1,323 lines, and 883 for the parameters) became one of 934. It
+- **RISC Zero patch.** Upstream's two patches (1,323 lines, and 883 for the parameters) became one of 926. It
   keeps the truncated padded suite, the FRI parameters, the proof of work and one fixture test, and adds the
   `RISC0_SKIP_METAL` switch. It drops the trace instrumentation, operation counters, covenant guest, native-oracle
   test and the `identity_sha256_padded` host API.
@@ -439,9 +439,10 @@ The goal was to keep only the verifier, so a reader can follow it in one sitting
 
 Five rounds of independent correctness and minimalism reviews ran on `main`. The changes made after the fifth
 round (constraint steps on demand, two subtraction macros, no constant pool, the new bounds and the blocked final
-polynomial) pass the tests but were not reviewed again. A sixth round reviewed the change of proof parameters on
-this branch. The suggestions below were left out on purpose. Savings were measured on the version under review at
-the time.
+polynomial) pass the tests but were not reviewed again. A sixth and a seventh round reviewed the change of proof
+parameters on this branch. What the seventh led to (the one-`XOR` transcript mix, the one-lane FRI cases and two
+trims of the patch) passes the tests but was not reviewed again. The suggestions below were left out on purpose.
+Savings were measured on the version under review at the time.
 
 - **Horner-form constraint evaluation with an inverse hint.** It saves about 1 kB of compressed script and 14
   million varops, but adds a 14th setup item and a second identity to check.
@@ -461,9 +462,9 @@ the time.
   was not measured. Left out to keep the hints per tap combination, as the reference computes them.
 - **Pinning the reference verifier's rejections to a check.** Its errors are coarse (`InvalidProof` covers most
   checks), so the tests compare only its verdicts.
-- **One-lane tests for the DEEP and constraint checks.** The FRI and final checks have them; for these two, a
-  change in one lane of the compared value needs intermediate values the reference does not expose. Each is one
-  `NUMEQUALVERIFY` on a whole packed value.
+- **One-lane tests for the DEEP and constraint checks.** The FRI rows and the final check have them; for these
+  two, a change in one lane of the compared value needs intermediate values the reference does not expose. Each
+  is one `NUMEQUALVERIFY` on a whole packed value.
 - **Moving the history sections (changes, cuts, these suggestions) out of the README.** The README is meant to
   say what was cut and why.
 - **Sharing `compact()` between `tools/node.py` and `verifier/script.py`.** The duplicate keeps `tools/node.py`
@@ -476,8 +477,15 @@ the time.
   attempts to find and fits only one fixture.
 - **Dropping `claim`, `journal` and `verifier_parameters` from `receipt.json`.** No code reads them, but they say
   what the claim digest commits to.
+- **Rebuilding the output globals from the statement instead of comparing them.** Measured at 243 WU. The
+  statement would then be bound only through the transcript, and the `po2` and `outputs` checks would be gone,
+  with nothing left for a test to target.
 - **Checking zero digest tails in the native verifier's control-ID path, and updating the patched prover's
-  soundness log and debug block.** The patch stays at what the fixture needs.
+  soundness log and `circuit_debug` block, which still assume RISC Zero's parameters.** The patch changes the
+  native verifier only where the seal needs it to agree with the reference verifier: the digest tails in the
+  seal and the bound on `po2`.
+- **Dropping the patch's parameter assertions, and its check that RISC Zero's parameters reject the proof.**
+  They guard the parameters against misuse and show that the proof depends on them.
 
 ## License
 
