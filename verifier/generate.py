@@ -52,23 +52,30 @@ def word_mask(n_words: int, sel) -> int:
 
 class Statement:
     """What the verifier is specialized to (compile-time constants): the control ID (code root), the control root
-    it must be a leaf of, the inner control root and the claim digest in the output globals."""
+    it must be a leaf of, the inner control root and the claim digest in the output globals.
 
-    def __init__(self, receipt: dict) -> None:
+    With `image_id` the claim digest is not a constant. The script then takes one more item on top of the stack,
+    the SHA-256 of a journal, and computes the claim of that guest image halting with exit code 0 on that journal
+    (reference.claim_digest). The image ID is the constant; `receipt`'s own claim is not used."""
+
+    def __init__(self, receipt: dict, image_id: bytes | None = None) -> None:
         self.control_id = bytes.fromhex(receipt["control_id"])
         self.control_root = bytes.fromhex(receipt["control_root"])
         self.inner_control_root = bytes.fromhex(receipt["inner_control_root"])
-        self.claim_digest = bytes.fromhex(receipt["claim_digest"])
+        self.claim_digest = None if image_id else bytes.fromhex(receipt["claim_digest"])
+        self.image_id = image_id
         if receipt["hashfn"] != "sha-256-padded" or receipt["circuit_info"] != "RECURSION:rev1v1":
             raise ValueError("unsupported receipt parameters")
 
     def fixed_out(self) -> dict[int, int]:
-        """Output global index -> required true value (inner control root words, claim digest halves)."""
+        """Output global index -> required true value (inner control root words; claim digest halves when the
+        claim is a constant)."""
         fixed = {}
         for i, w in enumerate(struct.unpack("<8I", self.inner_control_root)):
             fixed[2 * i] = w
-        for i, h in enumerate(struct.unpack("<16H", self.claim_digest)):
-            fixed[CLAIM_OUT + i] = h
+        if self.claim_digest:
+            for i, h in enumerate(struct.unpack("<16H", self.claim_digest)):
+                fixed[CLAIM_OUT + i] = h
         return fixed
 
 
@@ -496,7 +503,9 @@ class Gen:
         q_items = [[V(f"q{q}.{n}") for n in QUERY_ITEMS] for q in range(ref.QUERIES)]
         s_items = {n: V(n) for n in SETUP_ITEMS}
         base = [v for q in reversed(range(ref.QUERIES)) for v in reversed(q_items[q])]
-        m = Asm(base + [s_items[n] for n in reversed(SETUP_ITEMS)], plan)
+        jd = V("jd")
+        init = base + [s_items[n] for n in reversed(SETUP_ITEMS)] + ([jd] if self.stmt.image_id else [])
+        m = Asm(list(init), plan)
         m.used, m.rec, m.bodies = self.used, [] if self.record else None, {FN_QUERY}
         f = Field(m, used=self.used)
 
@@ -537,14 +546,42 @@ class Gen:
         m.substr(4 * (OUT_WORDS - 1), 4, V())
         m.raw(assemble([PO2, *self.verify("po2", "NUMEQUAL")]), 1)
         fixed = self.stmt.fixed_out()
+        out_vals: dict[int, int | V] = dict(fixed)
+        claim_words = None
+        if self.stmt.image_id:
+            # claim = SHA256(claim head ‖ SHA256(output head ‖ jd ‖ output tail) ‖ claim tail), as in
+            # reference.claim_digest. Its u16 half i is output global CLAIM_OUT + i, a Montgomery word in `out`.
+            output = ref.tagged("risc0.Output", [bytes(32), bytes(32)])
+            claim = ref.tagged("risc0.ReceiptClaim", [bytes(32), self.stmt.image_id, ref.HALTED, bytes(32)], (0, 0))
+            m.push(output[:32])
+            m.roll(jd)
+            m.op("CAT", 2, V())
+            m.push(output[64:])
+            m.raw(assemble(["CAT", "SHA256"]), 2, V())
+            m.push(claim[:128])
+            m.raw(assemble(["SWAP", "CAT"]), 2, V())
+            m.push(claim[160:])
+            digest = m.raw(assemble(["CAT", "SHA256"]), 2, V("claim")).top()
+            for i in range(16):
+                m.pick(digest)
+                half = out_vals[CLAIM_OUT + i] = m.substr(2 * i, 2, V(f"out{CLAIM_OUT + i}", 1 << 16)).top()
+                m.pick(half)
+                m.push(bb.R)
+                word = m.raw(assemble(["MUL", P, "MOD", 32 * (CLAIM_OUT + i), "LSHIFT"]), 2, V()).top()
+                if claim_words:
+                    m.roll(claim_words)
+                    word = m.op("ADD", 2, V()).top()
+                claim_words = word
         m.pick(out)
-        m.push(word_mask(OUT_WORDS, lambda i: i in fixed))
+        m.push(word_mask(OUT_WORDS, lambda i: i in out_vals))
         m.op("AND", 2, V())
         m.push(sum(bb.to_mont(v) << (32 * i) for i, v in fixed.items()))
+        if claim_words:
+            m.roll(claim_words)
+            m.op("ADD", 2, V())
         m.raw(assemble(self.verify("outputs", "NUMEQUAL")), 2)
-        out_vals: dict[int, int | V] = dict(fixed)
         for i in range(circuit["output_size"]):
-            if i not in fixed:
+            if i not in out_vals:
                 m.pick(out)
                 m.substr(4 * i, 4, V())
                 m.push(bb.R_INV)
@@ -759,7 +796,7 @@ class Gen:
         assert m.st == persist
         m.drop_n(len(persist))
         m.push(1, V("ok"))
-        self.program = (m.rec, m.st[0], base + [s_items[n] for n in reversed(SETUP_ITEMS)])
+        self.program = (m.rec, m.st[0], init)
 
         assert sorted(self.used) == list(range(len(self.used)))
         # Macro declarations must open the script.
@@ -770,10 +807,11 @@ class Gen:
         return script.extend(m.s), m.accesses
 
 
-def generate_script(receipt: dict, disabled: frozenset[str] = frozenset()) -> bytes:
-    """The verifier for `receipt`'s statement. A first pass records how often each value is read; the second pass
-    turns last reads into rolls."""
-    gen = Gen(Statement(receipt), ref.load_circuit(), disabled)
+def generate_script(receipt: dict, disabled: frozenset[str] = frozenset(), image_id: bytes | None = None) -> bytes:
+    """The verifier for `receipt`'s statement, or with `image_id` for that guest and the journal digest on the stack
+    (see Statement). A first pass records how often each value is read; the second pass turns last reads into
+    rolls."""
+    gen = Gen(Statement(receipt, image_id), ref.load_circuit(), disabled)
     return bytes(gen.generate(gen.generate()[1])[0].code)
 
 

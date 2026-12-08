@@ -108,6 +108,28 @@ Its last recursion layer is re-proved with the identity program under `sha-256-p
 SHA-256 suite with FIPS 180-4 padding, so every Merkle and transcript digest is a plain `SHA256(preimage)` that
 `OP_SHA256` can recompute. Stock RISC Zero hashes with the bare compression function, which Script cannot reproduce.
 
+### A guest image instead of one claim
+
+With the claim digest as a constant, the script accepts one proof. `generate_script(receipt, image_id=...)` emits
+the verifier for every run of one guest instead. The image ID is then the constant, and the script takes one more
+item on top of the stack: the SHA-256 of a journal. It computes the claim of that guest halting with exit code 0 on
+that journal, with no input and no assumptions, and requires the output globals to carry it:
+
+```
+claim = SHA256(SHA256("risc0.ReceiptClaim") ‖ 0^32 ‖ image ID ‖ halted state ‖
+               SHA256(SHA256("risc0.Output") ‖ journal digest ‖ 0^32 ‖ 02 00) ‖ 0^8 ‖ 04 00)
+```
+
+A script that runs this verifier after its own checks leaves there the digest of the journal it expects, which
+binds the proof to that public output. Control ID, control root and inner control root stay those of `receipt`;
+they are the same for every guest. The item's size is not checked: a digest of another length gives a claim no
+proof carries.
+
+`tools/run.py --journal-digest` spends this verifier for the fixture's guest, with the journal digest as the last
+witness item. The compressed script is 51,881 B (398 B more than for the pinned claim) and the spend weighs
+281,739 WU with 1,555,787,391 varops; it was accepted under standard policy and mined on regtest
+([`reports/journal-digest.json`](reports/journal-digest.json)).
+
 ## How the script works
 
 [`verifier/generate.py`](verifier/generate.py) emits the script, and a symbolic stack model in
@@ -218,6 +240,9 @@ must fail. Every label but `z4` is targeted, so each check rejects something on 
   control root (`control path`);
 - the control-ID inclusion proof: a path digest and the index (`control path`).
 
+The verifier for a guest image has its own cases: it must accept the fixture's journal digest with its exact
+budget, and reject another journal digest and the script for another image, each also by the `outputs` check alone.
+
 The reference verifier must reject every seal, statement and inclusion-proof case. Each single-check script must
 accept the valid witness. A missing item must fail on an empty stack and an extra item on the final one-item rule.
 No case targets `z4`: no change to the proof moves the out-of-domain point into the base field. Cases for the pinned
@@ -268,7 +293,7 @@ tools/      build.sh, run.py, node.py (Taproot spend, evalscript, regtest), mete
             extract_circuit.py
 tests/      test_verifier.py
 prover/     risc0-v3.0.6.patch
-reports/    measured runs: plain.json, compress.json, gsr-build.json
+reports/    measured runs: plain.json, compress.json, gsr-build.json, journal-digest.json
 ```
 
 ## Changes to the generator
@@ -324,7 +349,9 @@ The goal was to keep only the verifier, so a reader can follow it in one sitting
   version verifies a receipt from RISC Zero's unmodified recursion circuit with only the hash suite changed, which
   is the clearer starting point.
 - **Covenant mode and the privacy rollup.** `covenant.py`, the `OP_TX` claim binding, the covenant fixture and
-  everything under `privacy-rollup/` are not part of verifying a proof.
+  everything under `privacy-rollup/` are not part of verifying a proof. What is kept of the binding is the claim
+  computed from a journal digest on the stack ([A guest image instead of one claim](#a-guest-image-instead-of-one-claim));
+  where that digest comes from is the calling script's business.
 - **Recursive Stwo.** This second verifier is a separate Rust workspace with its own fixtures, vendored crates and
   lowering. It does not separate cleanly.
 - **Native differential test.** `differential.py` ran RISC Zero's native verifier on 34 negative cases and compared

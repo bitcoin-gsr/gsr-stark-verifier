@@ -5,6 +5,7 @@
     python3 tools/run.py --plain       # measure the generator's output without compression
     python3 tools/run.py --no-regtest  # meter only
     python3 tools/run.py --script build/tool.hex --as-is  # spend a script compiled by gsr build instead
+    python3 tools/run.py --journal-digest  # the verifier for the fixture's guest, journal digest on the stack
 
 Steps:
 1. verifier/generate.py emits the plain script (stdlib Python) and the witness for fixtures/.
@@ -49,6 +50,7 @@ def gsr(*args: str) -> tuple[str, str]:
 def compress(plain: bytes) -> tuple[bytes, dict]:
     """`gsr compress`, cached by the plain script's hash; -> (script, gsr's JSON summary, or {} when cached)."""
     key = hashlib.sha256(plain).hexdigest()[:16]
+    BUILD.mkdir(exist_ok=True)
     src, out = BUILD / f"plain-{key}.hex", BUILD / f"plain-{key}-compressed.hex"
     src.write_text(plain.hex())
     log = {} if out.exists() else json.loads(gsr("compress", str(src), "-o", str(out))[1])
@@ -63,6 +65,8 @@ def main() -> None:
     ap.add_argument("--no-regtest", action="store_true", help="skip the regtest spend")
     ap.add_argument("--script", help="a script (hex) to spend instead of the generator's")
     ap.add_argument("--as-is", action="store_true", help="do not compress --script, as `gsr build` already did")
+    ap.add_argument("--journal-digest", action="store_true",
+                    help="verify the fixture's guest image with the journal digest as the top stack item")
     args = ap.parse_args()
 
     receipt = json.loads((ROOT / "fixtures/receipt.json").read_text())
@@ -72,12 +76,14 @@ def main() -> None:
     if not GSR.exists() and not args.plain:
         sys.exit("build/tools/bin/gsr is missing: run tools/build.sh, or pass --plain")
 
-    gen = g.Gen(g.Statement(receipt), ref.load_circuit(), record=True)
+    statement = g.Statement(receipt, bytes.fromhex(receipt["claim"]["pre"]) if args.journal_digest else None)
+    gen = g.Gen(statement, ref.load_circuit(), record=True)
     plain = bytes(gen.generate(gen.generate()[1])[0].code)
     if args.script:
         plain = bytes.fromhex(Path(args.script).read_text().strip())
-    witness = g.build_witness(g.Gen(g.Statement(receipt), ref.load_circuit()), receipt, seal)
-    BUILD.mkdir(exist_ok=True)
+    witness = g.build_witness(g.Gen(statement, ref.load_circuit()), receipt, seal)
+    if args.journal_digest:
+        witness.append(bytes.fromhex(receipt["claim"]["journal_digest"]))
     script, compress_log = (plain, {}) if args.plain or args.as_is else compress(plain)
     (BUILD / "script.hex").write_text(script.hex())
     check = gsr("check", str(BUILD / "script.hex"))[0] if GSR.exists() else "skipped (gsr not built)"
@@ -96,7 +102,7 @@ def main() -> None:
     m = node.meter(tx)
     report = {
         "script": ("plain" if args.plain else "as is" if args.as_is else "gsr compress")
-        + (f" of {args.script}" if args.script else ""),
+        + (f" of {args.script}" if args.script else "") + (", journal digest on the stack" if args.journal_digest else ""),
         "plain_script_bytes": len(plain), "script_bytes": len(script),
         "witness_items": len(witness), "witness_bytes": sum(map(len, witness)),
         "gsr_check": check, "program_check": program_check, **{k: v for k, v in m.items() if k != "script_bytes"},

@@ -1,0 +1,41 @@
+{
+ "script": "gsr compress, journal digest on the stack",
+ "plain_script_bytes": 109745,
+ "script_bytes": 51881,
+ "witness_items": 763,
+ "witness_bytes": 227757,
+ "gsr_check": "well-formed; witness items: 763; 0 errors, 0 warnings, 0 lints",
+ "program_check": "verified",
+ "ok": true,
+ "error": null,
+ "transaction_weight": 281739,
+ "varops_budget": 2816890000,
+ "varops": 1555787391,
+ "unrolled_bytes": 3265677,
+ "macro_references": 124412,
+ "sha256_calls": 4714,
+ "peak_stack_entries": 2269,
+ "peak_stack_bytes": 385676,
+ "peak_element_bytes": 16384,
+ "varops_share_of_budget": 0.5523,
+ "compress": {
+  "input_bytes": 109745,
+  "output_bytes": 51881,
+  "declarations": 472,
+  "decl_len": 10193,
+  "unrolling_charge": 270188060,
+  "weight": null,
+  "start": "inline",
+  "min_saving": 0,
+  "seconds": 3.3
+ },
+ "regtest": {
+  "node_version": "/Satoshi:32.99.0/",
+  "weight": 281739,
+  "mempool_allowed": true,
+  "reject_reason": null,
+  "txid": "920b147498058c4907b02242c12c6761e630ea3baaa916ef028de87b5e3926b7",
+  "mined": true,
+  "height": 534
+ }
+}

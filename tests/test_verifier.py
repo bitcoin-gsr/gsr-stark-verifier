@@ -5,7 +5,8 @@ Every Script run uses `bitcoin-util evalscript` with the exact varops budget of 
 names the label it targets. The verifier must reject the case, and so must the verifier with every other check
 disabled (its VERIFY replaced by DROP), with a VERIFY failing: the labelled check rejects the case on its own. Every
 label but z4 is targeted. The full verifier runs as the plain generated script and, when `tools/run.py` has
-produced it, as the compressed script in build/verifier.json.
+produced it, as the compressed script in build/verifier.json. The verifier that takes the journal digest from the
+stack (generate.Statement's `image_id`) has its own cases at the end.
 
     python3 -m unittest discover -s tests -v
 """
@@ -283,6 +284,41 @@ class Tampered(unittest.TestCase):
     def test_every_check_is_targeted(self):
         cases = [*SEAL_CASES.values(), *STATEMENT_CASES.values(), *PROOF_CASES.values(), *WITNESS_CASES.values()]
         self.assertEqual({label for _, label in cases} | UNTARGETED, LABELS)
+
+
+class JournalDigest(unittest.TestCase):
+    """The verifier for a guest image: the journal digest is the top stack item and the claim is computed from it."""
+    IMAGE = bytes.fromhex(RECEIPT["claim"]["pre"])
+    JD = bytes.fromhex(RECEIPT["claim"]["journal_digest"])
+    OTHER_IMAGE = IMAGE[:-1] + bytes([IMAGE[-1] ^ 1])
+    OTHER_JD = JD[:-1] + bytes([JD[-1] ^ 1])
+
+    def test_claim_digest(self):
+        self.assertEqual(ref.claim_digest(self.IMAGE, self.JD).hex(), RECEIPT["claim_digest"])
+        self.assertEqual(RECEIPT["claim"]["post"], ref.HALTED.hex())
+        self.assertEqual(self.JD, hashlib.sha256(bytes.fromhex(RECEIPT["journal"])).digest())
+
+    def test_script(self):
+        script = g.generate_script(RECEIPT, image_id=self.IMAGE)
+        alone = g.generate_script(RECEIPT, LABELS - {"outputs"}, self.IMAGE)
+        other = g.generate_script(RECEIPT, image_id=self.OTHER_IMAGE)
+        other_alone = g.generate_script(RECEIPT, LABELS - {"outputs"}, self.OTHER_IMAGE)
+        valid, single, short = run_all([(script, WITNESS + [self.JD]), (alone, WITNESS + [self.JD]),
+                                      (script, WITNESS + [self.JD[:-1]])])[:3]
+        self.assertTrue(valid["ok"], valid["error"])
+        self.assertTrue(single["ok"], single["error"])
+        self.assertFalse(run(script, WITNESS + [self.JD], valid["varops"] - 1)["ok"])
+        self.assertFalse(short["ok"], "a 31-byte journal digest was accepted")
+        # Another journal and another image are other claims: the outputs check rejects them, also on its own.
+        cases = {"another journal digest": (script, alone, self.OTHER_JD),
+                 "another image": (other, other_alone, self.JD)}
+        results = run_all([(s, WITNESS + [jd]) for full, one, jd in cases.values() for s in (full, one)])
+        for k, case in enumerate(cases):
+            with self.subTest(case=case):
+                self.assertFalse(results[2 * k]["ok"], "the script accepted")
+                self.assertFalse(results[2 * k + 1]["ok"], "the outputs check alone accepted")
+                self.assertRegex(results[2 * k + 1]["error"], VERIFY_FAILED)
+        self.assertFalse(run(script, WITNESS)["ok"], "accepted without the journal digest")
 
 
 if __name__ == "__main__":

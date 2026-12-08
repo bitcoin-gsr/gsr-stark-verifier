@@ -37,6 +37,22 @@ def words_bytes(words) -> bytes:
     return struct.pack(f"<{len(words)}I", *words)
 
 
+def tagged(tag: str, digests: list[bytes], fields: tuple[int, ...] = ()) -> bytes:
+    """The preimage of risc0_binfmt::tagged_struct: the tag's digest, the digests, the u32 fields and the number
+    of digests as a u16."""
+    return sha(tag.encode()) + b"".join(digests) + struct.pack(f"<{len(fields)}IH", *fields, len(digests))
+
+
+HALTED = sha(tagged("risc0.SystemState", [bytes(32)], (0,)))  # the post state of a guest that halted
+
+
+def claim_digest(image_id: bytes, journal_digest: bytes) -> bytes:
+    """ReceiptClaim::digest of a guest with this image ID and journal that halted with exit code 0, with no input
+    and no assumptions."""
+    output = sha(tagged("risc0.Output", [journal_digest, bytes(32)]))
+    return sha(tagged("risc0.ReceiptClaim", [bytes(32), image_id, HALTED, output], (0, 0)))
+
+
 class Rng:
     def __init__(self) -> None:
         self.pool0, self.pool1, self.used = sha(b"Hello"), sha(b"World"), 0
