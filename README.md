@@ -248,11 +248,11 @@ git clone https://github.com/risc0/risc0 && cd risc0 && git checkout 1cc70cf0503
 ```
 
 ```bash
-git apply ../gsr-stark-verifier-poc/prover/risc0-v3.0.6.patch
+git apply ../gsr-stark-verifier/prover/risc0-v3.0.6.patch
 ```
 
 ```bash
-RISC0_SKIP_METAL=1 GSR_FIXTURE_DIR=$PWD/../gsr-stark-verifier-poc/fixtures cargo test --release -p risc0-zkvm --features prove --lib gsr_fixture -- --ignored --nocapture
+RISC0_SKIP_METAL=1 GSR_FIXTURE_DIR=$PWD/../gsr-stark-verifier/fixtures cargo test --release -p risc0-zkvm --features prove --lib gsr_fixture -- --ignored --nocapture
 ```
 
 `fixtures/circuit.json` comes from RISC Zero's generated circuit sources: run
