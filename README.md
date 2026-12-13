@@ -353,7 +353,9 @@ repository's two patches to RISC Zero v3.0.6 cut down to what the fixture needs.
 
 - the `sha-256-padded-t26` hash suite;
 - FRI parameters that can be set for one proof (queries, rate, tree top size, four proof-of-work sizes), where
-  RISC Zero has constants; the defaults are RISC Zero's values;
+  RISC Zero has constants; the defaults are RISC Zero's values. They are one setting for the whole process and
+  are not part of the receipt or the transcript: the patched native verifier checks a proof against whatever
+  its process has set, so a caller must set the parameters it means to accept. The Script has them as constants;
 - the proofs of work in the prover and verifier, and a bound on `po2` that keeps the larger domain within
   BabyBear's roots of unity;
 - an ignored test, `gsr_fixture`, that proves the busy loop, re-proves it under the new suite and parameters,
