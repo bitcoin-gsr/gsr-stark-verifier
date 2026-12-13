@@ -896,7 +896,7 @@ index 00a0bc9d..e3df682e 100644
          "poseidon2" => &POSEIDON2_CONTROL_IDS,
          "sha-256" => &SHA256_CONTROL_IDS,
 diff --git a/risc0/zkvm/src/host/recursion/tests.rs b/risc0/zkvm/src/host/recursion/tests.rs
-index 51108aab..05e85f5f 100644
+index 51108aab..46d528fe 100644
 --- a/risc0/zkvm/src/host/recursion/tests.rs
 +++ b/risc0/zkvm/src/host/recursion/tests.rs
 @@ -577,3 +577,105 @@ fn union() {
@@ -913,17 +913,17 @@ index 51108aab..05e85f5f 100644
 +fn gsr_fixture() {
 +    use risc0_zkp::{core::hash::sha_padded::SHA256_PADDED_T26, fri_params};
 +
-+    // The last proof's own parameters: 20 queries at rate 1/128, with proof of work before the DEEP point, the FRI
-+    // batching challenge, each FRI folding challenge and the queries. The segment, lift and join proofs before it
-+    // keep RISC Zero's.
++    // The last proof's own parameters: 20 queries at rate 1/16, with a 20-bit proof of work before the DEEP point,
++    // the FRI batching challenge, each FRI folding challenge and the queries. The segment, lift and join proofs
++    // before it keep RISC Zero's.
 +    let fri = fri_params::FriParams {
 +        queries: 20,
-+        log_inv_rate: 7,
++        log_inv_rate: 4,
 +        cap_log: 5,
-+        pow_deep: 16,
-+        pow_batch: 35,
-+        pow_fold: 31,
-+        pow_query: 35,
++        pow_deep: 20,
++        pow_batch: 20,
++        pow_fold: 20,
++        pow_query: 20,
 +    };
 +
 +    let (journal, segments) = BUSY_LOOP_SEGMENTS.clone();

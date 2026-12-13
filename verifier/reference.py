@@ -22,11 +22,11 @@ HASHFN = "sha-256-padded-t26"
 # The last proof's parameters (RISC Zero's own: 50 queries, rate 1/4, no proof of work, top layers of 32 nodes,
 # 32-byte digests). tools/soundness.py computes the soundness they give.
 QUERIES = 20
-LOG_INV_RATE = 7
+LOG_INV_RATE = 4
 CAP_LOG = 5  # every Merkle tree's top layer has 2^CAP_LOG nodes
 # Proof-of-work bits ground before the DEEP point, the FRI batching challenge, each FRI folding challenge and
 # the queries are drawn. For zero bits the prover would write no nonce, and the check reads two words.
-POW_BITS = {"deep": 16, "batch": 35, "fold": 31, "query": 35}
+POW_BITS = {"deep": 20, "batch": 20, "fold": 20, "query": 20}
 assert all(0 < bits < 64 for bits in POW_BITS.values())
 DIGEST = 26  # bytes kept of every commitment digest
 INV_RATE = 1 << LOG_INV_RATE

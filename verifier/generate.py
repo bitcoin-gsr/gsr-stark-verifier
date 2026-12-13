@@ -343,18 +343,18 @@ class Gen:
         # byte offsets of the top-layer nodes above the rows
         toff = derived([TRACE_LEVELS, "RSHIFT", D, "MUL"], "toff")
         fri_toff = [derived([FRI_LEVELS[r], "RSHIFT", TOP - 1, "AND", D, "MUL"], f"t{r}") for r in range(FRI_ROUNDS)]
-        # 4 * pos's low bit, then 4 * each nibble above it: every domain here has 4k + 1 bits
-        nib = [derived([4, "MUL", 4, "AND"], "n0"), derived([2, "MUL", 60, "AND"], "n1")]
-        nib += [derived([4 * k - 5, "RSHIFT", 60, "AND"], f"n{k}") for k in range(2, DOMAIN_PO2 // 4 + 1)]
+        # 4 * pos's low two bits, then 4 * each nibble above them: every domain here has 4k + 2 bits
+        nib = [derived([4, "MUL", 12, "AND"], "n0"), derived([60, "AND"], "n1")]
+        nib += [derived([4 * k - 4, "RSHIFT", 60, "AND"], f"n{k}") for k in range(2, DOMAIN_PO2 // 4 + 1)]
         a.drop(pos)
 
         def power(base: int, bits: int, tag: str) -> V:
             """base^(pos mod 2^bits): the product of one table entry for each of `nib`'s digits below `bits`."""
-            assert bits % 4 == 1
+            assert bits % 4 == 2
             acc: V | None = None
             for k in range(bits // 4 + 1):
-                shift = 4 * k - 3 if k else 0
-                table = b"".join(struct.pack("<I", pow(base, v << shift, P)) for v in range(16 if k else 2))
+                shift = 4 * k - 2 if k else 0
+                table = b"".join(struct.pack("<I", pow(base, v << shift, P)) for v in range(16 if k else 4))
                 a.push(table)
                 a.pick(nib[k])
                 a.push(4)

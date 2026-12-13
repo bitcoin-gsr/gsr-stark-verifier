@@ -1,11 +1,11 @@
 # A STARK verifier in GSR Bitcoin Script
 
 This repository verifies one RISC Zero STARK proof inside one Bitcoin transaction. The proof is a RISC Zero v3.0.6
-succinct receipt whose last recursion layer is re-proved with [parameters chosen for a small proof and 100 bits of
-proven soundness](#proof-parameters): 20 FRI queries at rate 1/128, a proof of work before each challenge that
-needs one, and 26-byte digests. The verifier is a Tapleaf 0xC2 script, which runs under the Great Script
+succinct receipt whose last recursion layer is re-proved with [parameters chosen for a small proof at RISC Zero's
+own soundness](#proof-parameters): 20 FRI queries at rate 1/16, a 20-bit proof of work before each challenge that
+has one, and 26-byte digests. The verifier is a Tapleaf 0xC2 script, which runs under the Great Script
 Restoration (GSR) proposals: the BIP 440 varops budget, the opcodes BIP 441 restores, and the reusable-macros
-draft. The spend weighs **161,727 WU**, uses **1,008,061,627 varops** of its 1,616,770,000 budget, is accepted
+draft. The spend weighs **150,472 WU**, uses **994,365,411 varops** of its 1,504,220,000 budget, is accepted
 under standard policy and is mined on regtest. With RISC Zero's own parameters the same verifier's spend weighs
 281,308 WU (`main`, commit `48bf0d9`).
 
@@ -30,16 +30,16 @@ The complete transaction (one input, one output) was metered by Core's interpret
 
 | | plain | `gsr compress` (default) |
 |---|---:|---:|
-| Script | 111,075 B | 51,952 B |
-| Witness | 318 items, 108,741 B | same |
-| Transaction weight | 220,852 WU | **161,727 WU** |
-| Varops used / budget | 974,810,827 / 2,208,020,000 (44%) | **1,008,061,627** / 1,616,770,000 (62%) |
-| Unrolled script (limit 4,000,000 B) | 2,302,613 B | 2,302,613 B |
-| Macro references visited | 15,538 | 84,097 |
+| Script | 110,297 B | 51,657 B |
+| Witness | 318 items, 97,821 B | same |
+| Transaction weight | 209,114 WU | **150,472 WU** |
+| Varops used / budget | 961,792,911 / 2,090,640,000 (46%) | **994,365,411** / 1,504,220,000 (66%) |
+| Unrolled script (limit 4,000,000 B) | 2,287,547 B | 2,287,547 B |
+| Macro references visited | 15,538 | 81,851 |
 | Peak stack + altstack entries (limit 32,768) | 1,808 | 1,808 |
-| Peak stack + altstack bytes | 266,696 | 266,696 |
+| Peak stack + altstack bytes | 255,777 | 255,777 |
 | Largest element | 16,384 B | 16,384 B |
-| SHA-256 calls | 2,786 | 2,786 |
+| SHA-256 calls | 2,366 | 2,366 |
 
 Both fit the 400,000 WU standard limit. The varops budget is 10,000 × weight minus 500,000 for the leaf's
 commitment check, so a smaller script also gets a smaller budget. `gsr compress` moves repeated instruction
@@ -55,39 +55,41 @@ RISC Zero proves a guest in layers: segment proofs, then lift and join proofs of
 last recursion proof that the verifier checks. Only that last proof has other parameters here. The proofs below
 it, the recursion circuit and the inner control root are RISC Zero's.
 
-| | RISC Zero v3.0.6 (`main`, `48bf0d9`) | rate 1/16 (`7ce31bc`) | this branch |
+| | RISC Zero v3.0.6 (`main`, `48bf0d9`) | rate 1/128 (`proof-size`, `7e2dcb7`) | this branch |
 |---|---:|---:|---:|
 | FRI queries | 50 | 20 | 20 |
-| Code rate | 1/4 | 1/16 | 1/128 |
-| Proof of work: DEEP point / batching / each fold / queries | none | – / – / – / 28 bits | 16 / 35 / 31 / 35 bits |
+| Code rate | 1/4 | 1/128 | 1/16 |
+| Proof of work: DEEP point / batching / each fold / queries | none | 16 / 35 / 31 / 35 bits | 20 / 20 / 20 / 20 bits |
+| Nonce searches, on average | none | 25 minutes | under a second |
 | Commitment digests | 32 B | 26 B | 26 B |
 | Top layer of every Merkle tree | 32 nodes | 32 nodes | 32 nodes |
-| Soundness, proven | 49.6 bits | 66.0 bits | **100.0 bits** |
-| Soundness, proven with the 2020 bound | 46.8 bits | 55.1 bits | 79.6 bits |
-| Soundness, conjectured (proximity gaps) | 78.9 bits | 76.6 bits | 86.8 bits |
-| Soundness, conjectured (toy problem) | 99.8 bits | 102.4 bits | 102.5 bits |
-| Seal | 222,668 B | 109,352 B | 122,836 B |
-| Witness | 762 items, 227,725 B | 313 items, 97,777 B | 318 items, 108,741 B |
-| Script, compressed | 51,483 B | 51,658 B | 51,952 B |
-| Spend | 281,308 WU | 150,424 WU | **161,727 WU** |
-| Varops | 1,553,766,101 | 995,928,912 | 1,008,061,627 |
+| Soundness, proven | 49.6 bits | 100.0 bits | 59.9 bits |
+| Soundness, proven with the 2020 bound | 46.8 bits | 79.6 bits | 58.7 bits |
+| Soundness, conjectured (proximity gaps) | 78.9 bits | 86.8 bits | 83.0 bits |
+| Soundness, conjectured (toy problem) | 99.8 bits | 102.5 bits | 99.8 bits |
+| Seal | 222,668 B | 122,836 B | 109,396 B |
+| Witness | 762 items, 227,725 B | 318 items, 108,741 B | 318 items, 97,821 B |
+| Script, compressed | 51,483 B | 51,952 B | 51,657 B |
+| Spend | 281,308 WU | 161,727 WU | **150,472 WU** |
+| Varops | 1,553,766,101 | 1,008,061,627 | 994,365,411 |
 
-**Why these.** The target is 100 bits of proven soundness for the last proof, at the smallest witness. The
-queries are most of the witness, and a proven bit costs more queries than a conjectured one: the proven analysis
-counts a query for half of `log2(1/rate)`, less a slack, where the toy-problem conjecture counts all of it. At
-rate 1/16 that is under 2 bits a query, and 100 bits would take 35 queries. So the rate does the work instead.
-Each halving of the rate adds half a bit to every query and seven Merkle digests, 182 B, to its paths. At rate
-1/128 a query counts for 3.31 bits and is 4,548 witness bytes: 3,016 of Merkle paths, 720 of FRI rows, 716 of
-trace rows and 96 of DEEP hints. Twenty queries and a 35-bit proof of work give 101.1 bits.
+**Why these.** The target is RISC Zero's own soundness for the last proof, at the smallest witness and with no
+cost to the prover that it would notice: no fewer bits than RISC Zero's parameters on any of the four rows below,
+which means 99.8 under the toy-problem conjecture that RISC Zero's own target uses. The queries are most of the
+witness. Under that conjecture a query counts for `log2(1/rate)` bits, so a lower rate needs fewer queries: 4 bits
+a query at rate 1/16, where RISC Zero's rate 1/4 gives 2. Each halving of the rate also adds seven Merkle
+digests, 182 B, to a query's paths and doubles the last proof's domain. A query here is 4,002 witness bytes:
+2,470 of Merkle paths, 720 of FRI rows, 716 of trace rows and 96 of DEEP hints. Twenty queries give 80 bits and
+the 20-bit proof of work before the queries the other 20.
 
-The queries are not the only error. Every challenge of the protocol has its own, set by the size of the field
-(the degree-4 extension of BabyBear, 124 bits) against the size of the domain: 66.7 bits for the FRI batching
-challenge, 74.3, 78.3 and 82.2 for the three folding challenges and 98.5 for the DEEP point. No number of
-queries changes these. A proof of work before a challenge does: it divides that challenge's error by 2^bits, for
-an 8-byte nonce in the witness. The 35 bits bring the batching challenge to 101.7 and the 31 bits the first
-folding challenge to 105.3. The 16 bits before the DEEP point take 65,536 attempts on average and are there for
-the conjectured figure, which that challenge limits: 7 bits would do for the proven one. The permutation
-argument (102.5 bits) and the constraint mix (111.5) need none.
+The other proofs of work are for the other three rows. Every challenge of the protocol has its own error, set
+by the size of the field (the degree-4 extension of BabyBear, 124 bits) against the size of the domain, and no
+number of queries changes it. A proof of work before a challenge does: it divides that challenge's error by
+2^bits, for an 8-byte nonce in the witness. With a proof of work before the queries only, the proximity-gaps row
+would be 76.6 bits, below RISC Zero's 78.9. The 20 bits before the DEEP point and before the batching challenge
+bring it to 83.0. The 20 bits before each folding challenge add 0.3 bits to the proven row and 1.2 to the row
+with the 2020 bound. On the proven row the queries are the limit, at 2 bits each: 59.9 bits, with the batching
+challenge next at 66.4. The six searches take 2^20 attempts each on average.
 
 The rest of the witness is 10,544 B of out-of-domain coefficients, 5,824 B of tree tops, the 1,024-byte final
 polynomial, 48 B of nonces and 341 B of outputs and control path.
@@ -99,16 +101,16 @@ into one, and of DEEP-ALI, under four assumptions:
 
 - **Proven:** every bound is a theorem once the hash is modelled as a random oracle; no conjecture about
   Reed–Solomon codes is used. FRI is analysed in the list-decoding regime, with the Johnson parameter `m ≥ 3`
-  that gives the most bits (7 here). Every FRI challenge is charged the bound on correlated agreement for
-  curves of [On Proximity Gaps for Reed–Solomon Codes](https://eccc.weizmann.ac.il/report/2025/169/) (ECCC
+  that gives the most bits (354 here, where the queries are the limit). Every FRI challenge is charged the bound
+  on correlated agreement for curves of
+  [On Proximity Gaps for Reed–Solomon Codes](https://eccc.weizmann.ac.il/report/2025/169/) (ECCC
   TR25-169, ePrint 2025/2055, a preprint of November 2025; Theorem 4.2 and its weighted form, Corollary 4.4),
   which grows with the domain size. The batching challenge is a curve of degree 178 over the whole domain,
   since RISC Zero batches with powers of one challenge. Each folding challenge is a curve of degree 15 over the
   folded domain.
 - **Proven with the 2020 bound:** the same with the bound of
   [ePrint 2020/654](https://eprint.iacr.org/2020/654), which grows with the square of the domain size. This is
-  the bound in RISC Zero's calculator. Under it the batching challenge has 44.6 bits before its proof of work,
-  and no practical proof of work makes up the difference.
+  the bound in RISC Zero's calculator.
 - **Conjectured, proximity gaps:** Conjecture 8.4 of ePrint 2020/654 and Conjecture 2.3 of DEEP-FRI. The field
   and the domain set this one.
 - **Conjectured, toy problem:** ethSTARK's conjecture, which RISC Zero's own target uses: a query counts for
@@ -128,29 +130,35 @@ What the papers state and what is put together here differ, and the proven figur
   next to the batching round.
 - **The constant:** Theorem 4.2 prints the Johnson parameter as twice what the paper's theorem for lines
   (Theorem 1.5) has. The calculator takes it as printed. With the constant of Theorem 1.5 the same parameters
-  give 101.1 bits.
+  give the same 59.9 bits.
 
 Three things are outside these figures:
 
-- **The layers below.** The receipt is no stronger than its weakest proof, and the segment, lift and join proofs
-  have RISC Zero's parameters: 49.6 proven bits. Raising them means regenerating RISC Zero's recursion programs,
-  which verify with fixed parameters. This branch shows what a 100-bit last proof costs in Script.
-- **The hash.** A 26-byte digest has 104 bits of collision resistance, and truncated SHA-256 is only modelled as
-  a random oracle. A 25-byte digest would save about 2,550 WU and leave 100 bits, with no margin.
+- **The layers below.** The receipt is no stronger than its weakest proof. The segment, lift and join proofs
+  have RISC Zero's parameters, and the last proof here has at least their bits on every row, so it is not the
+  weakest. The `proof-size` branch shows what a last proof with 100 proven bits costs in Script.
+- **The hash.** A 26-byte digest has 104 bits of collision resistance, where RISC Zero's 32 bytes have 128, and
+  truncated SHA-256 is only modelled as a random oracle.
 - **The calculator.** It is a model of the protocol, not a checked proof of this implementation.
 
-**Prover.** The last proof's domain is 32 times RISC Zero's, and the proof needs about 30 GB. Without the nonce
-searches the fixture test, which also proves the segments and the layers below, takes about three minutes on 14
-cores, against one to two at rate 1/16. The six searches take 2^36.1 attempts on average: 25 minutes with the
-patch's software SHA-256, at 50 million attempts a second. This fixture's took 2^37.7 attempts and 75 minutes.
+**Prover.** The last proof's domain is 4 times RISC Zero's. The fixture test, which also proves the segments
+and the layers below, took 122 seconds on 14 cores, and the build and the test stayed under 5.5 GB of memory.
+The six nonce searches take 6.3 million attempts in all on average: a fraction of a second with the patch's
+software SHA-256, at 50 million attempts a second.
 
-**Other points on the same curve**, computed with the calculator but not built. A query less saves about
-4,577 WU. At this rate and with these proofs of work, 18 queries give 95.6 proven bits, 16 give 89.9 and 13 give
-80.2, at about 152,600 WU, 143,400 WU and 129,700 WU. Nineteen queries reach 100.1 bits with 36 bits of work
-before the batching challenge and 38 before the queries, at about 157,100 WU and 4.7 times the search. Rate 1/64
-needs 24 queries for 101.2 bits, about 175,700 WU. Rate 1/256 needs 18 for 100.4 bits, about 155,800 WU, and a
-last proof twice as large again, which would not fit this machine's 48 GB. With a proof of work before the
-queries only, this proof would have 72.2 proven bits.
+**Other points on the same curve**, computed with the calculator but not built, at 99.8 bits under the
+toy-problem conjecture. A query is about 4,030 WU, and a halving of the rate adds 182 WU to each.
+
+| | Proven | Proximity gaps | Spend, about | Each nonce search |
+|---|---:|---:|---:|---:|
+| Rate 1/16, 19 queries, 24-bit proofs of work | 61.9 bits | 83.9 bits | 146,400 WU | 2^24 attempts |
+| Rate 1/16, 18 queries, 28-bit proofs of work | 63.9 bits | 84.7 bits | 142,400 WU | 2^28 attempts |
+| Rate 1/32, 16 queries, 20-bit proofs of work | 59.9 bits | 77.9 bits | 137,300 WU | 2^20 attempts |
+| Rate 1/128, 12 queries, 16-bit proofs of work | 57.8 bits | 65.3 bits | 124,800 WU | 2^16 attempts |
+
+A proof of work in place of a query saves weight at the prover's cost: 2^28 attempts take about five seconds
+each here. A lower rate saves more, but the last two rows fall below RISC Zero's 78.9 bits on the
+proximity-gaps row, and the last proof grows with the domain: at rate 1/128 it needs about 30 GB.
 
 ### The same verifier from `gsr build`
 
@@ -162,15 +170,15 @@ operations, compresses the leaf and verifies it. Every row below was verified, m
 
 | | Script | Spend | Varops |
 |---|---:|---:|---:|
-| This generator, `gsr compress` | 51,952 B | **161,727 WU** | 1,008,061,627 |
-| `gsr build` (shared sub, the default) | 64,202 B | 173,977 WU | 1,006,078,347 |
-| `gsr build --subs placed` | 68,730 B | 178,507 WU | 959,367,335 |
+| This generator, `gsr compress` | 51,657 B | **150,472 WU** | 994,365,411 |
+| `gsr build` (shared sub, the default) | 63,950 B | 162,765 WU | 987,566,895 |
+| `gsr build --subs placed` | 68,502 B | 167,319 WU | 942,664,553 |
 
-- **Unrolled size:** the tool's unrolled script is smaller, 2,233,552 B against 2,302,613 B.
-- **Compression:** its stack code varies more from one place to the next, so it compresses to 12,250 B more.
-- **Varops:** the spend uses 62% of its varops budget, so its weight is set by its bytes. The placed calls save
+- **Unrolled size:** the tool's unrolled script is smaller, 2,222,085 B against 2,287,547 B.
+- **Compression:** its stack code varies more from one place to the next, so it compresses to 12,293 B more.
+- **Varops:** the spend uses 66% of its varops budget, so its weight is set by its bytes. The placed calls save
   varops, but that does not lower the weight.
-- **Build time:** a build takes about 2.5 minutes.
+- **Build time:** a build took a little over five minutes here.
 
 So the generator stays the default, and the tooling checks it. `tools/run.py` expands the source with
 `gsr build --program` and runs `gsr schedule --verify` on the final script against that program. This proves that
@@ -192,7 +200,7 @@ The script runs RISC Zero's `SuccinctReceipt::verify_integrity` for one statemen
   the vanishing factor.
 - **Six proofs of work.** The seal gives an 8-byte nonce before each of these is drawn: the out-of-domain (DEEP)
   point, the FRI batching challenge, the three FRI folding challenges and the queries. The nonce is mixed into
-  the transcript, and the low 16, 35, 31 (each fold) or 35 bits of the next two transcript words must be zero.
+  the transcript, and the low 20 bits of the next two transcript words must be zero.
 - **20 FRI queries.** Query positions come from the transcript words after the last proof of work. Each query checks
   four trace rows and three FRI layers against their Merkle commitments, combines the rows into the DEEP-ALI value,
   folds three rounds by 16, and evaluates the degree-64 final polynomial. An FRI row comes without the element
@@ -200,14 +208,14 @@ The script runs RISC Zero's `SuccinctReceipt::verify_integrity` for one statemen
 - **Exact consumption.** Every witness item has a fixed size. The script ends with exactly one `1` on the stack.
 
 **Hard-coded:** the recursion circuit (`RECURSION:rev1v1`, its 643 taps and constraint program from
-`fixtures/circuit.json`), `po2` 18, the FRI parameters (20 queries, inverse rate 128, the four proof-of-work sizes,
+`fixtures/circuit.json`), `po2` 18, the FRI parameters (20 queries, inverse rate 16, the four proof-of-work sizes,
 fold 16, final degree 64, 32-node tree tops), the `sha-256-padded-t26` hash suite, and the statement: control ID,
 control root, inner control root and claim digest. In RISC Zero the claim digest commits to the guest's image ID,
 its journal, its exit code and its assumptions; the script takes it from `receipt.json` as given. Proving another
 statement needs a regenerated script. [Proof parameters](#proof-parameters) gives the security these parameters
 have.
 
-**Witness:** 108,741 B. The seal is 106,612 B of it, without the zero tails of its digests and without the 60
+**Witness:** 97,821 B. The seal is 95,692 B of it, without the zero tails of its digests and without the 60
 queried FRI elements. The rest is the 208-byte control-ID inclusion path, its one-byte index, and 1,920 B of DEEP
 quotient hints, one per query and tap combination.
 
@@ -325,8 +333,8 @@ must fail. Every label but `z4` is targeted, so each check rejects something on 
   the output globals (`outputs`), to the code commitment (`code root`) and to the out-of-domain coefficients
   (`constraint`); a change to an FRI commitment or to the final polynomial fails the next proof of work
   (`pow:fold0`, `pow:query`);
-- each of the six nonces replaced by one the test searches for, which is good for 15 bits where the proof of
-  work asks for 16 and for 20 bits where it asks for 31 or 35 (`pow:<nonce>`, 6);
+- each of the six nonces replaced by one the test searches for, which is good for 19 bits where the proof of
+  work asks for 20 (`pow:<nonce>`, 6);
 - another statement: the claim digest, its last byte, the inner control root and its last word (`outputs`); the
   control root (`control path`);
 - the control-ID inclusion proof: a path digest and the index (`control path`).
@@ -335,9 +343,8 @@ The reference verifier must reject every seal, statement and inclusion-proof cas
 accept the valid witness. A missing item must fail on an empty stack and an extra item on the final one-item rule. A
 nonzero digest tail, which the witness leaves out, must be rejected by the reference verifier and the witness
 builder in the seal, and by the generator in the statement. No case targets `z4`: no change to the proof moves the
-out-of-domain point into the base field. A nonce for more than 20 bits takes too long to search for, so one more
-test runs each proof of work's instructions alone on a pool with a single bit set: every bit the proof of work asks
-for must fail, and the first bit above them must pass.
+out-of-domain point into the base field. One more test runs each proof of work's instructions alone on a pool
+with a single bit set: every bit the proof of work asks for must fail, and the first bit above them must pass.
 
 Cases for the pinned statement run against the plain script and, after `tools/run.py`, against the compressed one;
 the other-statement cases and the single-check scripts are plain only.
@@ -363,9 +370,8 @@ repository's two patches to RISC Zero v3.0.6 cut down to what the fixture needs.
 - a `RISC0_SKIP_METAL` switch to skip Metal kernels on hosts without Apple's Metal toolchain; local builds here
   need it.
 
-The guest needs the RISC Zero toolchain (`rzup`). The build takes about 12 minutes. The fixture test took 78
-minutes on 14 cores, 75 of them in the nonce searches, which take 25 on average
-([Proof parameters](#proof-parameters)). It needs about 30 GB of memory. The build downloads
+The guest needs the RISC Zero toolchain (`rzup`). The build takes about 12 minutes. The fixture test takes about
+two minutes on 14 cores and stays under 6 GB of memory. The build downloads
 `recursion_zkr.zip`; if the download fails, set
 `RECURSION_SRC_PATH` to a copy with SHA-256 `744b999f0a35b3c86753311c7efb2a0054be21727095cf105af6ee7d3f4d8849`.
 
@@ -442,14 +448,14 @@ The source repository measured 388,398 WU for its plain script on the older `gsr
 - **No altstack copy.** The queries read setup's values in place instead of a compacted copy.
 - **Labelled checks**, so tests can show which check rejects each case.
 
-The proof parameters changed these things in the script, which is 469 B larger compressed than on `main`:
+The proof parameters changed these things in the script, which is 174 B larger compressed than on `main`:
 
 - **Proofs of work**: for each of the six nonces, one size check, one transcript mix and one masked comparison
   of the transcript pool.
 - **26-byte digests**: `26 LEFT` after every commitment hash, and tree-top offsets in steps of 26. The transcript
   mixes a digest with one `XOR`, which keeps the longer operand's size.
-- **Power tables for 25-bit positions.** Every domain size is now 1 modulo 4 bits, so the powers of a domain
-  generator come from one 2-entry table for the position's lowest bit and a 16-entry table for each nibble above.
+- **Power tables for 22-bit positions.** Every domain size is now 2 modulo 4 bits, so the powers of a domain
+  generator come from one 4-entry table for the position's low two bits and a 16-entry table for each nibble above.
 - **FRI rows without the queried element.** The script puts the value it computed into the row before the Merkle
   check, which replaces the comparison of that element with the value. This saves 54 witness bytes per query, 48
   of data and 6 of item lengths, and 1,006 WU in all.
@@ -490,9 +496,11 @@ The goal was to keep only the verifier, so a reader can follow it in one sitting
 Five rounds of independent correctness and minimalism reviews ran on `main`. The changes made after the fifth
 round (constraint steps on demand, two subtraction macros, no constant pool, the new bounds and the blocked final
 polynomial) pass the tests but were not reviewed again. Rounds six to nine reviewed the changes of proof
-parameters on this branch: six and seven the rate-1/16 proof, eight and nine this one. What the ninth led to (a
-native verifier that rejects a proof of work under another hash suite, the tests of the proof-of-work checks in
-the reference and in the script, and corrections to this README) passes the tests but was not reviewed again.
+parameters: six and seven a rate-1/16 proof with one 28-bit proof of work, before the queries, eight and nine
+the rate-1/128 proof of `proof-size`. What the ninth led to (a native verifier that rejects a proof of work
+under another hash suite, the tests of the proof-of-work checks in the reference and in the script, and
+corrections to this README) passes the tests but was not reviewed again. This branch's parameters, the
+rate-1/16 proof with `proof-size`'s six proofs of work at 20 bits each, were not reviewed either.
 The suggestions below were left out on purpose. Savings were measured on the version under review at the time.
 
 - **Horner-form constraint evaluation with an inverse hint.** It saves about 1 kB of compressed script and 14
@@ -526,12 +534,8 @@ The suggestions below were left out on purpose. Savings were measured on the ver
   worse and the script grows 223 B.
 - **Nonces of 5 bytes instead of 8, and shorter mask checks.** Measured at 18 WU and 4 WU. The nonce's dropped
   bytes would need a rule in the witness builder, the reference and the patch, as the digest tails have.
-- **Nineteen queries.** They reach 100 proven bits with 36 and 38 bits of work before the batching challenge and
-  the queries, for 4,577 WU less and 4.7 times the nonce search: about two hours on average here.
-- **25-byte digests.** Estimated at 2,550 WU. They leave 100 bits of collision resistance, no more than the
-  target, and need another hash suite in the patch.
-- **A proof of work of its own size for each folding round.** The later rounds need 27 and 23 bits where all
-  three get 31. It would shorten the nonce search by about 5% and add two parameters.
+- **25-byte digests.** Estimated at 2,550 WU at rate 1/128. They leave 100 bits of collision resistance, no more
+  than the target, and need another hash suite in the patch.
 - **Dropping `claim`, `journal` and `verifier_parameters` from `receipt.json`.** No code reads them, but they say
   what the claim digest commits to.
 - **Rebuilding the output globals from the statement instead of comparing them.** Measured at 243 WU. The
