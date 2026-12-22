@@ -14,8 +14,7 @@ SUBTRACT = [(f"sub{shift}", P << shift) for shift in (2, 12, 74)]  # y <= K: x -
 
 class Macros:
     def __init__(self) -> None:
-        self.ids: dict[str, int] = {}
-        self.bodies: list[Script] = []
+        self.bodies: dict[str, Script] = {}
 
     def assemble(self, ops: list) -> Script:
         """Like script.assemble; a tuple (name, body) is a call, and (n, ops) with an int n repeats ops n times."""
@@ -25,23 +24,19 @@ class Macros:
                 for _ in range(o[0]):
                     s.extend(self.assemble(o[1]))
             elif isinstance(o, tuple):
-                s.callmacro(self.declare(*o))
+                name, body = o
+                if name not in self.bodies:
+                    self.bodies[name] = body if isinstance(body, Script) else self.assemble(body)
+                s.callmacro(list(self.bodies).index(name))
             elif isinstance(o, int):
                 s.extend(sparse_int(o))
             else:
                 s.extend(assemble([o]))
         return s
 
-    def declare(self, name: str, body: "list | Script") -> int:
-        if name not in self.ids:
-            code = body if isinstance(body, Script) else self.assemble(body)
-            self.ids[name] = len(self.bodies)
-            self.bodies.append(code)
-        return self.ids[name]
-
     def declarations(self) -> Script:
         s = Script()
-        for body in self.bodies:
+        for body in self.bodies.values():
             s.macro(bytes(body.code))
         return s
 
@@ -55,89 +50,74 @@ def is_ext(x) -> bool:
 
 
 class Field:
+    """Operands stay on the stack: the last read of a value moves it (see Asm.pick)."""
+
     def __init__(self, a: Asm, macros: Macros) -> None:
         self.a, self.macros = a, macros
 
-    def fn(self, name: str, ops: list, pops: int, *out: V) -> V:
-        self.a.call(self.macros.declare(name, ops), pops, *out)
+    def raw(self, ops: list, pops: int, *out: V) -> V:
+        self.a.raw(self.macros.assemble(ops), pops, *out)
         return self.a.top()
 
-    def raw(self, ops: list, pops: int, *out: V, reads: int = 0) -> V:
-        self.a.raw(self.macros.assemble(ops), pops, *out, reads=reads)
-        return self.a.top()
-
-    def fetch(self, x, consume: bool = False) -> V:
-        return self.a.fetch(x, consume) if isinstance(x, V) else self.a.push(x % P, V("c", x % P + 1))
+    def fetch(self, x) -> V:
+        return self.a.pick(x) if isinstance(x, V) else self.a.push(x % P, V("c", x % P + 1))
 
     def reduce_top(self) -> V:
         t = self.a.top()
         if t.ext:
             assert t.bound <= 1 << pk.BARRETT_BITS, t.bound.bit_length()
-            return self.fn("barrett", pk.barrett_ops(), 1, V("r", pk.REDUCED, True))
-        return self.fn("mod", [P, "MOD"], 1, V("r", P))
+            return self.raw([pk.BARRETT], 1, V("r", pk.REDUCED, True))
+        return self.raw([pk.MOD], 1, V("r", P))
 
     def reduced_bound(self, x) -> int:
         return (pk.REDUCED if is_ext(x) else P) if isinstance(x, V) else bound(x)
 
-    def reduce(self, x: V, consume: bool = True) -> V:
-        self.fetch(x, consume)
-        if self.a.top().bound > self.reduced_bound(x):
-            self.reduce_top()
-        return self.a.top()
-
-    def canon(self, x: V, consume: bool = True) -> V:
-        """Every lane fully reduced."""
-        v = self.reduce(x, consume)
-        assert v.ext
-        return self.fn("canon", pk.canon_ops(), 1, V("canon", P, True))
-
-    def nearer_first(self, x, y, cx: bool, cy: bool) -> tuple:
-        """Operands of a commutative operation, the one nearer the top first."""
-        if isinstance(x, V) and isinstance(y, V) and x is not y and self.a.depth(y) < self.a.depth(x):
-            return y, x, cy, cx
-        return x, y, cx, cy
-
-    def operand(self, x, consume: bool, limit: int = ADD_LIMIT) -> V:
-        v = self.fetch(x, consume)
+    def operand(self, x, limit: int = ADD_LIMIT) -> V:
+        v = self.fetch(x)
         return self.reduce_top() if v.bound > limit else v
 
-    def add(self, x, y, cx: bool = False, cy: bool = False) -> V:
-        x, y, cx, cy = self.nearer_first(x, y, cx, cy)
-        a, b = self.operand(x, cx), self.operand(y, cy)
+    def reduce(self, x: V) -> V:
+        return self.operand(x, self.reduced_bound(x))
+
+    def canon(self, x: V) -> V:
+        """Every lane fully reduced."""
+        assert self.reduce(x).ext
+        return self.raw([pk.CANON], 1, V("canon", P, True))
+
+    def nearer_first(self, x, y) -> tuple:
+        """Operands of a commutative operation, the one nearer the top first."""
+        if isinstance(x, V) and isinstance(y, V) and self.a.depth(y) < self.a.depth(x):
+            return y, x
+        return x, y
+
+    def add(self, x, y) -> V:
+        x, y = self.nearer_first(x, y)
+        a, b = self.operand(x), self.operand(y)
         return self.a.op("ADD", 2, V("+", a.bound + b.bound, a.ext or b.ext)).top()
 
     def sum(self, items: list[V]) -> V:
         """Sum of the top `len(items)` stack values, in order."""
-        if len(items) == 1:
-            return items[0]
         b = sum(v.bound for v in items)
         assert b <= 1 << pk.BARRETT_BITS, b.bit_length()
         return self.a.add_n(len(items), V("sum", b, any(v.ext for v in items)))
 
-    def sub(self, x, y, cx: bool = False, cy: bool = False) -> V:
+    def sub(self, x, y) -> V:
         """x - y: an extension element, even from two scalars."""
-        b = self.operand(y, cy, SUBTRACT[-1][1])
-        a = self.operand(x, cx)
+        b = self.operand(y, SUBTRACT[-1][1])
+        a = self.operand(x)
         name, k = next((name, k) for name, k in SUBTRACT if b.bound <= k)
-        return self.fn(name, [pk.pack([k] * pk.LANES), "ADD", "SWAP", "SUB"], 2, V("-", a.bound + k, True))
+        return self.raw([(name, [pk.pack([k] * pk.LANES), "ADD", "SWAP", "SUB"])], 2, V("-", a.bound + k, True))
 
-    def mul(self, x, y, cx: bool = False, cy: bool = False) -> V:
-        x, y, cx, cy = self.nearer_first(x, y, cx, cy)
+    def mul(self, x, y) -> V:
+        x, y = self.nearer_first(x, y)
         ext = is_ext(x) and is_ext(y)
-        bx, by, rx, ry = bound(x), bound(y), False, False
+        bx, by = bound(x), bound(y)
         while bx * by > (pk.EXT_PRODUCT if ext else SCALAR_PRODUCT):
             if bx >= by:
-                assert isinstance(x, V) and not rx
-                rx, bx = True, self.reduced_bound(x)
+                bx = self.reduced_bound(x)
             else:
-                assert isinstance(y, V) and not ry
-                ry, by = True, self.reduced_bound(y)
-        a = self.fetch(x, cx)
-        if rx:
-            a = self.reduce_top()
-        b = self.fetch(y, cy)
-        if ry:
-            b = self.reduce_top()
+                by = self.reduced_bound(y)
+        a, b = self.operand(x, bx), self.operand(y, by)
         if ext:
-            return self.fn("mul", pk.ext_mul_ops(), 2, V("*", pk.REDUCED, True))
+            return self.raw([pk.EXT_MUL], 2, V("*", pk.REDUCED, True))
         return self.a.op("MUL", 2, V("*s", a.bound * b.bound, a.ext or b.ext)).top()

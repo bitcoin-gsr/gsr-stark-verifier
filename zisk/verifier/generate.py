@@ -1,11 +1,12 @@
 """Generate the Tapleaf 0xC2 verifier for ZisK's last proof under SHA-256 (see reference.py).
 
 The script is specialized to one circuit (fixtures/circuit.json: the geometry, the constraints and the verification
-key with its tree's top nodes) and to one statement, the proof's 68 public values. The rest of the proof is witness.
+key) and to one statement, the proof's 68 public values. It also embeds the top nodes of the constants' tree, which
+the generator checks against the key. The rest of the proof is witness.
 
 Everything that does not depend on a query is computed once and stays on the stack for the query macro, which runs
-once per query. DEEP is checked without a division: with d_o = x - xi * w^o over the openings o and Z their product,
-f_0(x) * Z = sum over o of vf1^(last - o) * (Z / d_o) * (the opening's batched columns - its batched values).
+once per query. DEEP is checked without a division: f_0(x) is a sum of fractions over the openings, which the script
+adds up as one numerator and one denominator.
 """
 import sys
 from pathlib import Path
@@ -17,14 +18,12 @@ import packed as pk  # noqa: E402
 import reference as ref  # noqa: E402
 from field import Field, Macros  # noqa: E402
 from goldilocks import P  # noqa: E402
+from packed import ELEMENT, MOD, SPREAD  # noqa: E402
 from script import Asm, Script, V  # noqa: E402
 
-SPREAD = ("spread", pk.spread_ops())
 BIG = 1 << 16  # SUBSTR to the end of any item here
-E = pk.ELEMENT
-MOD = ("mod", [P, "MOD"])
 SQUARE = ("square", ["DUP", "MUL", MOD])
-# (w pos -- w^pos), pos of 23 bits, low bit first
+# (power w pos -- power * w^(pos's low bit), w^2, pos / 2). Adding 0 cuts AND's result to one byte, as IF requires.
 POWER_STEP = ("power step", ["DUP", 1, "AND", 0, "ADD", "IF", "ROT", 2, "PICK", "MUL", MOD, "ROT", "ROT", "ENDIF",
                              "SWAP", SQUARE, "SWAP", "2DIV"])
 # (path index node -- path's rest, index / 2, parent)
@@ -32,13 +31,13 @@ MERKLE_STEP = ("merkle step", [2, "PICK", 32, "LEFT", 2, "PICK", 1, "AND", 0, "A
                                "SHA256", "ROT", 32, BIG, "SUBSTR", "ROT", "2DIV", "ROT"])
 # (bytes -- the first element packed, the other bytes)
 PEEL = ("peel", ["DUP", 24, "LEFT", SPREAD, "SWAP", 24, BIG, "SUBSTR"])
-# (elements at 60 bytes each, bytes -- one element more, the other bytes)
-WIDE_PEEL = ("wide peel", ["DUP", 8, "LEFT", bytes(12), "CAT", "OVER", 8, 8, "SUBSTR", "CAT", bytes(12), "CAT", "OVER",
-                           16, 8, "SUBSTR", "CAT", bytes(12), "CAT", "ROT", "SWAP", "CAT", "SWAP", 24, BIG, "SUBSTR"])
+# (low high -- high * 2^480 + low)
+APPEND = ("append", [pk.LANES * pk.W, "LSHIFT", "ADD"])
 # (transcript -- its first 64 bytes of output)
 OUTPUT2 = ("output", ["SHA256", "DUP", (1).to_bytes(4, "little"), "CAT", "SHA256", "CAT"])
+TREES = range(7)  # the constants', the three stages', the three folds'
 SETUP_ITEMS = ["top1", "top2", "top3", "evals", "top4", "top5", "top6", "final", "nonce"]
-TREES = range(7)
+QUERY_ITEMS = [f"{part}{i}" for i in TREES for part in ("path", "row")]
 
 
 class Gen:
@@ -57,39 +56,31 @@ class Gen:
 
     def size_check(self, f: Field, v: V, n: int) -> None:
         f.a.roll(v)
-        f.raw(["SIZE", n, *self.verify("size " + v.tag, "NUMEQUAL")], 0, reads=1)
+        f.raw(["SIZE", n, *self.verify("size " + v.tag, "NUMEQUAL")], 0)
 
     def equal(self, f: Field, label: str, x: V, y: V) -> None:
         """x = y as extension elements."""
         f.canon(y)
         f.canon(x)
-        f.a.raw(f.macros.assemble(self.verify(label, "NUMEQUAL")), 2)
+        f.raw(self.verify(label, "NUMEQUAL"), 2)
 
     # ---- the constraints at xi ----
     def constraints(self, f: Field, challenges: list[V], evals: list[V]) -> V:
-        publics = ref.words(self.publics)
         tmp: dict = {}
 
-        def operand(kind: str, i: int):
-            return (tmp[i] if kind == "tmp" else evals[i] if kind == "eval" else challenges[i] if kind == "challenge"
-                    else publics[i] if kind == "public" else i)
+        values = {"tmp": tmp, "eval": evals, "challenge": challenges, "public": ref.words(self.publics)}
 
-        *code, (_, _, value, _) = self.c["constraints"]
-        for op, dest, a, b in code:
+        def operand(kind: str, i: int):
+            return i if kind == "number" else values[kind][i]
+
+        for op, dest, a, b in self.c["constraints"]:
             x, y = operand(*a), operand(*b)
-            if isinstance(x, int) and isinstance(y, int):
-                tmp[dest] = {"add": x + y, "sub": x - y, "mul": x * y}[op] % P
-            elif op == "add":
-                tmp[dest] = y if x == 0 else x if y == 0 else f.add(x, y)
-            elif op == "sub":
-                tmp[dest] = x if y == 0 else f.sub(x, y)
-            else:
-                tmp[dest] = 0 if 0 in (x, y) else y if x == 1 else x if y == 1 else f.mul(x, y)
-        return operand(*value)
+            tmp[dest] = x if (op, y) == ("sub", 0) else {"add": f.add, "sub": f.sub, "mul": f.mul}[op](x, y)
+        return tmp[dest]
 
     # ---- one query ----
-    def merkle(self, f: Field, tag: str, row: V, path: V, pos: V, domain: int, levels: int, top: V) -> None:
-        a = f.a
+    def merkle(self, f: Field, i: int, row: V, path: V, pos: V, top: V) -> None:
+        a, levels, domain = f.a, self.shape.levels[i], self.shape.tree_domains[i]
         self.size_check(f, path, 32 * levels)
         a.pick(pos)
         if domain < self.shape.domains[0]:
@@ -97,7 +88,7 @@ class Gen:
         a.pick(row)
         f.raw(["SHA256", (levels, [MERKLE_STEP])], 3, V("rest"), V("index"), V("node"))
         a.pick(top)
-        f.raw(["ROT", 32, "MUL", 32, "SUBSTR", *self.verify("merkle " + tag, "EQUAL"), "DROP"], 4)
+        f.raw(["ROT", 32, "MUL", 32, "SUBSTR", *self.verify(f"merkle {i}", "EQUAL"), "DROP"], 4)
 
     def fold(self, f: Field, row: V, k: int, at: V) -> V:
         """The value at `at` of the polynomial of degree < 2^k that takes the row's 2^k values on <w_k>."""
@@ -119,57 +110,28 @@ class Gen:
                 at = f.mul(at, at)
         return f.reduce(f.mul(level[0], pow(1 << k, P - 2, P)))
 
-    def opening_weights(self, f: Field, pv: dict, x: V) -> tuple[V, list[V]]:
-        """Z(x) and, for each opening o, vf1^(last - o) * Z(x) / d_o."""
-        minus, last = pv["minus_zeros"], len(self.shape.points) - 1
-        before: list = [None, f.add(minus[0], x)]
-        for o in range(1, last):
-            before.append(f.mul(before[-1], f.add(minus[o], x)))
-        z = f.mul(before[last], f.add(minus[last], x))
-        weights: list = [None] * (last + 1)
-        weights[last] = before[last]
-        after = f.mul(f.add(minus[last], x), pv["vf1"])
-        for o in reversed(range(last)):
-            weights[o] = f.mul(before[o], after) if o else after
-            if o:
-                after = f.mul(f.mul(after, f.add(minus[o], x)), pv["vf1"])
-        return z, weights
-
     def deep(self, f: Field, pv: dict, rows: list[V], x: V, value: V) -> None:
-        """The first fold's queried element is f_0(x)."""
+        """The first fold's queried element is f_0(x), a sum of fractions over the openings, kept as one fraction."""
         a = f.a
-        z, weights = self.opening_weights(f, pv, x)
-        acc = f.mul(value, z)
-        for g, weight in zip(pv["batched"], weights):
-            acc = f.add(acc, f.mul(g, weight))
-        # Columns opened at the same points share the points' summed weights. Long runs of points recur.
-        blocks: dict[tuple, V] = {}
-        for lo, hi in ((25, 56), (0, 25)):
-            total = weights[lo]
-            for o in range(lo + 1, hi):
-                total = f.add(total, weights[o])
-            blocks[tuple(range(lo, hi))] = total
-        right = None
-        for points, cols in self.classes.items():
-            left, terms = set(points), []
-            for block, total in blocks.items():
-                if left >= set(block):
-                    left -= set(block)
-                    terms.append(total)
-            terms += [weights[o] for o in sorted(left, reverse=True)]
-            batch = None
-            for tree, col, dim, order in cols:
-                a.pick(rows[tree])
-                v = f.raw([8 * col, 8 * dim, "SUBSTR", *([SPREAD] if dim == 3 else [])], 1, V("v", 1 << 64, dim == 3))
-                if order:
-                    v = f.mul(v, pv["powers"][order])
-                batch = v if batch is None else f.add(batch, v)
-            total = terms[0]
-            for t in terms[1:]:
-                total = f.add(total, t)
-            term = f.mul(batch, total)
-            right = term if right is None else f.add(right, term)
-        self.equal(f, "deep", acc, right)
+
+        def column(tree: int, col: int, dim: int) -> V:
+            a.pick(rows[tree])
+            v = f.raw([8 * col, 8 * dim, "SUBSTR", *([SPREAD] if dim == 3 else [])], 1, V("v", 1 << 64, dim == 3))
+            return f.mul(v, pv["power_of"][tree, col, dim])
+
+        together: dict[tuple, list] = {}  # the columns opened at the same points
+        for key, points in self.shape.columns.items():
+            together.setdefault(tuple(points), []).append(key)
+        batches = {points: f.reduce(f.sum([column(*key) for key in keys])) for points, keys in together.items()}
+        top = bottom = None
+        for o, (minus_zero, claimed) in enumerate(zip(pv["minus_zeros"], pv["batched"])):
+            num = f.sub(f.sum([a.pick(batch) for points, batch in batches.items() if o in points]), claimed)
+            d = f.add(minus_zero, x)
+            if o:
+                num = f.add(f.mul(num, bottom), f.mul(f.mul(top, d), pv["vf1"]))
+                d = f.mul(bottom, d)
+            top, bottom = num, d
+        self.equal(f, "deep", f.mul(value, bottom), top)
 
     def final_value(self, f: Field, pv: dict, last: V) -> V:
         """The final polynomial at `last`: fold its upper half onto the lower, all lanes at once, until one element
@@ -183,18 +145,18 @@ class Gen:
         for x in reversed(powers):
             n //= 2
             a.pick(poly)
-            f.raw(["DUP", n * E, "LEFT", "SWAP", n * E, BIG, "SUBSTR"], 1, V("low"), V("high"))
+            f.raw(["DUP", n * ELEMENT, "LEFT", "SWAP", n * ELEMENT, BIG, "SUBSTR"], 1, V("low"), V("high"))
             a.pick(x)
             f.raw(["MUL", "ADD", "DUP", 64, "RSHIFT"], 3, V("sum"), V("shifted"))
             a.pick(pv["mask"])
-            poly = f.raw([n * E, "LEFT", ("wide reduce", pk.masked_barrett_ops())], 3, V("poly"))
+            poly = f.raw([n * ELEMENT, "LEFT", pk.MASKED_BARRETT], 3, V("poly"))
         return a.relabel(V("final", pk.REDUCED, True))
 
     def query(self, macros: Macros, persist: list[V], pv: dict, plan: dict | None) -> tuple[Script, dict]:
         shape = self.shape
-        items = {n: V(n) for n in self.query_items}
+        items = {n: V(n) for n in QUERY_ITEMS}
         pos = V("pos", 1 << shape.domains[0])
-        a = Asm([items[n] for n in reversed(self.query_items)] + persist + [pos], plan)
+        a = Asm([items[n] for n in reversed(QUERY_ITEMS)] + persist + [pos], plan)
         f = Field(a, macros)
         base = shape.domains[0]
         power = ("power", [1, "ROT", "ROT", (base, [POWER_STEP]), "2DROP"])
@@ -206,19 +168,17 @@ class Gen:
         a.pick(pos)
         inv = f.raw([power], 2, V("inv", P))
 
-        rows = []
+        rows = [items[f"row{i}"] for i in TREES]
         for i in range(4):
-            row = items[f"row{i}"]
-            self.size_check(f, row, 8 * shape.widths[i])
-            self.merkle(f, str(i), row, items[f"path{i}"], pos, base, shape.levels[0], pv["tops"][i])
-            rows.append(row)
+            self.size_check(f, rows[i], 8 * shape.tree_widths[i])
+            self.merkle(f, i, rows[i], items[f"path{i}"], pos, pv["tops"][i])
 
         goal = None
         for r, k in enumerate(shape.folds):
-            tag, below = str(4 + r), shape.domains[r + 1]
+            i = 4 + r
+            row = rows[i]
             a.pick(pos)
-            quot = f.raw([below, "RSHIFT", *([(1 << k) - 1, "AND"] if r else [])], 1, V("quot"))
-            row = items[f"row{4 + r}"]
+            quot = f.raw([shape.domains[r + 1], "RSHIFT", (1 << k) - 1, "AND"], 1, V("quot"))
             if r == 0:
                 self.size_check(f, row, 24 << k)
                 a.pick(row)
@@ -234,8 +194,8 @@ class Gen:
                 f.raw([24, "MUL"], 1, V("at"))
                 f.raw([("split", ["OVER", "OVER", BIG, "SUBSTR", "ROT", "ROT", "LEFT"])], 2, V("tail"), V("head"))
                 f.canon(goal)
-                row = f.raw([("words", pk.words_ops()), "CAT", "SWAP", "CAT"], 3, V("row"))
-            self.merkle(f, tag, row, items[f"path{4 + r}"], pos, below, shape.levels[r + 1], pv["tops"][4 + r])
+                row = f.raw([pk.WORDS, "CAT", "SWAP", "CAT"], 3, V("row"))
+            self.merkle(f, i, row, items[f"path{i}"], pos, pv["tops"][i])
             # The inverse of the coset's first point: from the last round's, and w_k = 2^(192 / 2^k).
             inv = a.roll(inv)
             if r == 0:
@@ -261,17 +221,7 @@ class Gen:
         counts as `plans`, a value's last read moves it instead of copying it."""
         shape, c = self.shape, self.c
         V.serial = 0
-        order: dict = {}
-        points: dict = {}
-        for tree, col, dim, point in c["evals"]:
-            order.setdefault((tree, col, dim), len(order))
-            points.setdefault((tree, col, dim), []).append(point)
-        self.classes: dict[tuple, list] = {}
-        for (tree, col, dim), at in points.items():
-            self.classes.setdefault(tuple(at), []).append((tree, col, dim, order[tree, col, dim]))
-        self.query_items = [n for i in TREES for n in (f"path{i}", f"row{i}")]
-        queries = [[V(f"q{q} {n}") for n in self.query_items] for q in range(shape.queries)]
-        base = [v for q in reversed(queries) for v in reversed(q)]
+        base = [V(n) for _ in range(shape.queries) for n in reversed(QUERY_ITEMS)]
         items = {n: V(n) for n in SETUP_ITEMS}
         a = Asm(base + [items[n] for n in reversed(SETUP_ITEMS)], plans[0])
         macros = Macros()
@@ -305,13 +255,13 @@ class Gen:
 
         def challenge() -> V:
             a.pick(t)
-            return f.raw(["SHA256", 24, "LEFT", SPREAD], 1, V("challenge", 1 << 64, True))
+            return f.raw(["SHA256", SPREAD], 1, V("challenge", 1 << 64, True))
 
         def two_challenges() -> list[V]:
             a.pick(t)
             out = f.raw([OUTPUT2], 1, V("output"))
             a.pick(out)
-            first = f.raw([24, "LEFT", SPREAD], 1, V("challenge", 1 << 64, True))
+            first = f.raw([SPREAD], 1, V("challenge", 1 << 64, True))
             a.roll(out)
             return [first, f.raw([24, 24, "SUBSTR", SPREAD], 1, V("challenge", 1 << 64, True))]
 
@@ -321,7 +271,7 @@ class Gen:
         challenges.append(challenge())
         absorb_top(3)
         xi = challenge()
-        f.canon(xi, consume=False)
+        f.canon(xi)
         f.raw([pk.W, "RSHIFT", *self.verify("xi")], 1)
 
         blob = a.roll(items["evals"])
@@ -345,18 +295,16 @@ class Gen:
             right = f.add(f.mul(right, xn), evals[i])
         self.equal(f, "constraint", left, f.mul(right, f.add(xn, P - 1)))
 
-        # batching: powers of vf2, and each opening's evaluations batched
-        powers: list = [None, vf2]
-        for _ in range(2, len(order)):
+        # batching: every column's power of vf2, and each opening's evaluations batched
+        powers = [1, vf2]
+        while len(powers) < len(shape.columns):
             powers.append(f.mul(powers[-1], vf2))
-        sums: list = [None] * len(shape.points)
-        for i, (tree, col, dim, point) in enumerate(c["evals"]):
-            k = order[tree, col, dim]
-            term = f.mul(evals[i], powers[k]) if k else evals[i]
-            sums[point] = term if sums[point] is None else f.add(sums[point], term)
-        batched = [f.reduce(s) for s in sums]
+        power_of = dict(zip(shape.columns, powers))
+        batched = [f.reduce(f.sum([f.mul(value, power_of[tree, col, dim])
+                                   for value, (tree, col, dim, point) in zip(evals, c["evals"]) if point == p]))
+                   for p in range(len(shape.points))]
         wn = gl.w(shape.n_bits)
-        zero = f.reduce(f.mul(f.sub(a.push(0, V("zero", 1)), xi), pow(wn, shape.points[0], P)))
+        zero = f.reduce(f.mul(f.sub(0, xi), pow(wn, shape.points[0], P)))
         minus_zeros = [zero]
         for x, y in zip(shape.points, shape.points[1:]):
             zero = f.reduce(f.mul(zero, pow(wn, y - x, P)))
@@ -370,9 +318,8 @@ class Gen:
         self.size_check(f, blob, 24 * shape.final)
         a.pick(blob)
         absorb(a.op("SHA256", 1, V("digest")).top())
-        a.push(b"", V("final"))
         a.roll(blob)
-        final = f.raw([(shape.final, [WIDE_PEEL]), "DROP"], 2, V("final"))
+        final = f.raw([(shape.final, [PEEL]), "DROP", (shape.final - 1, [APPEND])], 1, V("final"))
         mask = f.raw([pk.LANE_MASK, "DUP", "DUP", "CAT", "CAT",
                       ((shape.final // 2).bit_length() - 1, ["DUP", "CAT"])], 0, V("mask"))
 
@@ -393,24 +340,21 @@ class Gen:
             f.raw([63, "LSHIFT", "OVER", 8 * i, 8, "SUBSTR", (1 << 63) - 1, "AND", "ADD"], 2, drawn, V("bits"))
         bits = f.raw(["SWAP", "DROP"], 2, V("bits"))
 
-        pv = {"tops": tops, "minus_zeros": minus_zeros, "vf1": vf1, "powers": powers, "batched": batched,
+        pv = {"tops": tops, "minus_zeros": minus_zeros, "vf1": vf1, "power_of": power_of, "batched": batched,
               "folds": folds, "final": final, "mask": mask}
         for v in tops + minus_zeros + powers[1:] + batched + folds + [vf1, final, mask]:
             a.access(v)  # the queries read it, so no earlier read may consume it
         persist = list(a.st[len(base):])
         a.active = False
         body, reads = self.query(macros, persist, pv, plans[1])
-        for q in queries:
+        for _ in range(shape.queries):
             f.raw(["DUP", shape.domains[0], "RSHIFT", "SWAP", (1 << shape.domains[0]) - 1, "AND", 0, "ADD"], 1, bits,
                   V("pos"))
-            a.call(macros.declare("query", body), 1)
-            below = len(a.st) - len(persist)
-            assert a.st[below - len(q):below] == list(reversed(q))
-            del a.st[below - len(q):below]
+            f.raw([("query", body)], 1)
+            del a.st[-len(persist) - len(QUERY_ITEMS):-len(persist)]
         assert a.st == persist
         a.drop_n(len(persist))
         a.push(1, V("ok"))
-        self.macros = macros
         return macros.declarations().extend(a.s), (a.accesses, reads)
 
 
@@ -426,13 +370,11 @@ def build_witness(circuit: dict, data: bytes) -> list[bytes]:
     positions = ref.replay(shape, proof, [ref.top_root(t["top"]) for t in trees])[3]
     stack = []
     for q in reversed(range(shape.queries)):
-        items = {}
-        for i in TREES:
+        for i in reversed(TREES):
             row = trees[i]["rows"][q]
-            if i > 4:
-                at = 24 * (positions[q] >> shape.domains[i - 3] & (1 << shape.folds[i - 4]) - 1)
+            if i > 4:  # without the element the script computes
+                at = 24 * (positions[q] % (1 << shape.domains[i - 4]) >> shape.domains[i - 3])
                 row = row[:at] + row[at + 24:]
-            items[f"row{i}"], items[f"path{i}"] = row, trees[i]["paths"][q]
-        stack += [items[n] for i in reversed(TREES) for n in (f"row{i}", f"path{i}")]
+            stack += [row, trees[i]["paths"][q]]
     setup = {f"top{i}": trees[i]["top"] for i in TREES} | {k: proof[k] for k in ("evals", "final", "nonce")}
     return stack + [setup[n] for n in reversed(SETUP_ITEMS)]

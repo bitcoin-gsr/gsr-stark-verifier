@@ -51,12 +51,19 @@ class Shape:
 
     def __init__(self, c: dict) -> None:
         self.n_bits, self.domains, self.cap, self.queries = c["n_bits"], c["domains"], c["last_level"], c["queries"]
-        self.widths, self.publics, self.n_evals = c["widths"], c["publics"], len(c["evals"])
+        self.publics, self.n_evals = c["publics"], len(c["evals"])
         self.pow_bits, self.points = c["pow_bits"], c["opening_points"]
         self.folds = [a - b for a, b in zip(self.domains, self.domains[1:])]
         self.final = 1 << (self.domains[-1] - (self.domains[0] - self.n_bits))
         self.top = 1 << self.cap
-        self.levels = [d - self.cap for d in self.domains]  # path lengths: the trace trees', then each fold's
+        # per tree: the constants', the three stages', then the folds'
+        self.tree_domains = self.domains[:1] * 4 + self.domains[1:]
+        self.tree_widths = c["widths"] + [3 << k for k in self.folds]
+        self.levels = [d - self.cap for d in self.tree_domains]  # path lengths
+        # the committed columns in the order of their first opening, which is their power of vf2, and where each is opened
+        self.columns: dict = {}
+        for tree, col, dim, point in c["evals"]:
+            self.columns.setdefault((tree, col, dim), []).append(point)
 
 
 def split(data: bytes, shape: Shape) -> dict:
@@ -72,18 +79,19 @@ def split(data: bytes, shape: Shape) -> dict:
             raise VerifyError("proof too short")
         return out
 
-    def tree(width: int, levels: int) -> dict:
-        rows = [take(8 * width) for _ in range(shape.queries)]
-        return {"rows": rows, "paths": [take(32 * levels) for _ in range(shape.queries)], "top": take(32 * shape.top)}
+    def tree(i: int) -> dict:
+        rows = [take(8 * shape.tree_widths[i]) for _ in range(shape.queries)]
+        return {"rows": rows, "paths": [take(32 * shape.levels[i]) for _ in range(shape.queries)],
+                "top": take(32 * shape.top)}
 
     kind, n_publics = words(take(16))
     if kind != 1 or n_publics != shape.publics:
         raise VerifyError("not a last proof of this circuit")
     out: dict = {"publics": take(8 * n_publics), "roots": [take(32) for _ in range(3)],
                  "evals": take(24 * shape.n_evals)}
-    out["trees"] = [tree(w, shape.levels[0]) for w in shape.widths]
+    out["trees"] = [tree(i) for i in range(4)]
     out["roots"] += [take(32) for _ in shape.folds]
-    out["trees"] += [tree(3 << k, levels) for k, levels in zip(shape.folds, shape.levels[1:])]
+    out["trees"] += [tree(i) for i in range(4, 7)]
     out["final"], out["nonce"] = take(24 * shape.final), take(8)
     if len(data) - pos != 80:
         raise VerifyError("proof has the wrong length")
@@ -120,18 +128,18 @@ class Transcript:
 def constraint(c: dict, challenges: list, evals: list, publics: list) -> tuple:
     """The constraints' random combination at the opening point, before the division by the zerofier."""
     tmp: dict = {}
-    fetch = {"eval": lambda i: evals[i], "tmp": lambda i: tmp[i], "challenge": lambda i: challenges[i],
-             "public": lambda i: gl.e(publics[i]), "number": gl.e}
-    ops = {"add": gl.add, "sub": gl.sub, "mul": gl.mul}
-    *code, (op, _, value, zi) = c["constraints"]
-    for name, dest, a, b in code:
-        tmp[dest] = ops[name](fetch[a[0]](a[1]), fetch[b[0]](b[1]))
-    assert (op, zi) == ("mul", ["zi", 0])
-    return fetch[value[0]](value[1])
+    values = {"tmp": tmp, "eval": evals, "challenge": challenges, "public": [gl.e(x) for x in publics]}
+
+    def operand(kind: str, i: int) -> tuple:
+        return gl.e(i) if kind == "number" else values[kind][i]
+
+    for op, dest, a, b in c["constraints"]:
+        tmp[dest] = {"add": gl.add, "sub": gl.sub, "mul": gl.mul}[op](operand(*a), operand(*b))
+    return tmp[dest]
 
 
 def replay(shape: Shape, proof: dict, roots: list[bytes]) -> tuple[list, list, bytes, list[int]]:
-    """The transcript: the six challenges before folding, the folds', the proof of work's hash, the positions."""
+    """The transcript: the six challenges before folding, the folds', the proof of work's input, the positions."""
     t = Transcript(roots[0] + sha(proof["publics"]) + roots[1])
     alpha, gamma = t.challenge(), t.challenge()
     t.put(roots[2])
@@ -149,7 +157,7 @@ def replay(shape: Shape, proof: dict, roots: list[bytes]) -> tuple[list, list, b
     drawn = words(Transcript(seed).output(8 * -(-shape.queries * shape.domains[0] // QUERY_BITS_PER_WORD)))
     drawn_bits = sum((x & (1 << QUERY_BITS_PER_WORD) - 1) << (QUERY_BITS_PER_WORD * i) for i, x in enumerate(drawn))
     positions = [drawn_bits >> (shape.domains[0] * q) & ((1 << shape.domains[0]) - 1) for q in range(shape.queries)]
-    return [exts(b)[0] for b in (alpha, gamma, vc, xi, vf1, vf2)], folds, sha(seed + bytes(32)), positions
+    return [exts(b)[0] for b in (alpha, gamma, vc, xi, vf1, vf2)], folds, seed, positions
 
 
 def verify(c: dict, data: bytes) -> None:
@@ -165,8 +173,8 @@ def verify(c: dict, data: bytes) -> None:
         raise VerifyError("verification key")
     if roots[1:] != proof["roots"]:
         raise VerifyError("tree top")
-    challenges, folds, work, positions = replay(shape, proof, roots)
-    if words(work)[0] >> (64 - shape.pow_bits):
+    challenges, folds, seed, positions = replay(shape, proof, roots)
+    if words(sha(seed + bytes(32)))[0] >> (64 - shape.pow_bits):
         raise VerifyError("proof of work")
 
     # constraints at xi
@@ -180,12 +188,10 @@ def verify(c: dict, data: bytes) -> None:
         raise VerifyError("constraint")
 
     # f_0's batching: a column's weight is a power of vf2 by its first appearance among the openings
-    order: dict = {}
-    for tree, col, dim, _ in c["evals"]:
-        order.setdefault((tree, col, dim), len(order))
+    order = list(shape.columns)
     opened: list[list] = [[] for _ in shape.points]
     for i, (tree, col, dim, point) in enumerate(c["evals"]):
-        opened[point].append((tree, col, dim, gl.power(vf2, order[tree, col, dim]), evals[i]))
+        opened[point].append((tree, col, dim, gl.power(vf2, order.index((tree, col, dim))), evals[i]))
     wn = gl.w(shape.n_bits)
     zeros = [gl.scale(xi, pow(wn, p, P)) for p in shape.points]
 
@@ -193,7 +199,7 @@ def verify(c: dict, data: bytes) -> None:
     for q, pos in enumerate(positions):
         for i, tr in enumerate(trees):
             row, path = tr["rows"][q], tr["paths"][q]
-            idx = pos & ((1 << shape.domains[max(0, i - 3)]) - 1)
+            idx = pos % (1 << shape.tree_domains[i])
             cur = sha(row)
             for k in range(len(path) // 32):
                 sibling = path[32 * k:32 * k + 32]

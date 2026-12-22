@@ -37,13 +37,12 @@ LABELS = frozenset(GEN.labels)
 # No case targets xi (the opening point outside the base field): no change to the proof moves it there.
 UNTARGETED = {"xi"}
 VERIFY_FAILED = re.compile(r"Script failed an OP_(NUM)?(EQUAL)?VERIFY operation")
-QUERY_ITEMS = GEN.query_items
 
 
 def index(name: str, query: int = 0) -> int:
     if name in g.SETUP_ITEMS:
         return len(WITNESS) - 1 - g.SETUP_ITEMS.index(name)
-    return len(WITNESS) - len(g.SETUP_ITEMS) - query * len(QUERY_ITEMS) - 1 - QUERY_ITEMS.index(name)
+    return len(WITNESS) - len(g.SETUP_ITEMS) - query * len(g.QUERY_ITEMS) - 1 - g.QUERY_ITEMS.index(name)
 
 
 def changed(name: str, edit, query: int = 0, witness: list[bytes] = WITNESS) -> list[bytes]:
@@ -76,37 +75,31 @@ def moved_goal(lane: int, rounds: int) -> list[bytes]:
 
 def weak_nonce() -> bytes:
     """A nonce that leaves 16 of the proof of work's 27 bits zero, and not all of them."""
-    seed = ref.sha(transcript_before_seed())[:24]
+    challenge = ref.replay(SHAPE, PROOF, [ref.top_root(t["top"]) for t in PROOF["trees"]])[2][:24]
     for nonce in range(1 << 24):
-        top = ref.words(ref.sha(seed + nonce.to_bytes(8, "little") + bytes(32)))[0] >> (64 - SHAPE.pow_bits)
+        top = ref.words(ref.sha(challenge + nonce.to_bytes(8, "little") + bytes(32)))[0] >> (64 - SHAPE.pow_bits)
         if top and top < 1 << (SHAPE.pow_bits - 16):
             return nonce.to_bytes(8, "little")
     raise AssertionError
 
 
-def transcript_before_seed() -> bytes:
-    roots = [ref.top_root(t["top"]) for t in PROOF["trees"]]
-    return b"".join([roots[0], ref.sha(PUBLICS), *roots[1:4], ref.sha(PROOF["evals"]), *roots[4:],
-                     ref.sha(PROOF["final"])])
-
-
 CASES = {
     **{f"{n} padded with a zero byte": (changed(n, lambda b: b + b"\0"), f"size {n}")
-       for n in g.SETUP_ITEMS + QUERY_ITEMS},
-    **{f"{n} one byte short": (changed(n, lambda b: b[:-1]), f"size {n}") for n in g.SETUP_ITEMS + QUERY_ITEMS},
+       for n in g.SETUP_ITEMS + g.QUERY_ITEMS},
+    **{f"{n} one byte short": (changed(n, lambda b: b[:-1]), f"size {n}") for n in g.SETUP_ITEMS + g.QUERY_ITEMS},
     # Row 4's queried element is f_0(x): the DEEP check alone refuses a change in any coefficient.
     **{f"f_0(x) coefficient {k}": (moved_goal(k, 1), "deep") for k in range(3)},
     **{f"tree {i} row": (changed(f"row{i}", flip()), f"merkle {i}") for i in range(7)},
     **{f"tree {i} path, level {k}": (changed(f"path{i}", flip(32 * k)), f"merkle {i}")
-       for i in range(7) for k in (0, SHAPE.levels[max(0, i - 3)] - 1)},
-    **{f"row {i} columns the opening checks read": (changed(f"row{i}", flip(8 * (SHAPE.widths[i] - 1))), "deep")
+       for i in range(7) for k in (0, SHAPE.levels[i] - 1)},
+    **{f"row {i} columns the opening checks read": (changed(f"row{i}", flip(8 * (SHAPE.tree_widths[i] - 1))), "deep")
        for i in range(4)},
     **{f"goal {r} plus one in coefficient {k}": (moved_goal(k, r), label)
        for r, label in ((1, "merkle 5"), (2, "merkle 6"), (3, "final")) for k in range(3)},
     **{f"tree {i} top node": (changed(f"top{i}", flip(32 * j)), "proof of work") for i in range(1, 7) for j in (0, 31)},
-    "evaluations, seen by the constraints": (changed("evals", flip(24 * 414)), "constraint"),
-    "evaluations, seen by the transcript": (changed("evals", flip(24 * 414)), "proof of work"),
-    "final polynomial": (changed("final", flip(24 * 255)), "proof of work"),
+    "evaluations, seen by the constraints": (changed("evals", flip()), "constraint"),
+    "evaluations, seen by the transcript": (changed("evals", flip()), "proof of work"),
+    "final polynomial": (changed("final", flip()), "proof of work"),
     "nonce": (changed("nonce", flip()), "proof of work"),
     "nonce for 16 bits": (changed("nonce", lambda _: weak_nonce()), "proof of work"),
 }

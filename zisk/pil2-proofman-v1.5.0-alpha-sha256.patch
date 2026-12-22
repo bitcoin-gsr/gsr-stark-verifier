@@ -13,35 +13,22 @@ index 6498cf6..c58c82b 100644
          let publics: Vec<Goldilocks> = proof.public_values.iter().map(|&x| Goldilocks::from_u64(x)).collect();
          let valid = verify_proof::<Goldilocks>(
 diff --git a/common/src/hash_family.rs b/common/src/hash_family.rs
-index d4a6d05..663599a 100644
+index d4a6d05..55a8cf8 100644
 --- a/common/src/hash_family.rs
 +++ b/common/src/hash_family.rs
-@@ -200,7 +200,7 @@ pub fn compressed_final_grinding_bits(family: &str) -> usize {
- /// Whether proofman has a multiproof codec for `family` at this tree and transcript arity
- /// (`proofman::compressed_proof`, which dispatches on exactly this).
- pub fn has_multiproof_codec(family: &str, merkle_arity: u64, transcript_arity: u64) -> bool {
--    matches!((family, merkle_arity, transcript_arity), ("blake3", 2, _))
-+    matches!((family, merkle_arity, transcript_arity), ("blake3" | "sha256", 2, _))
- }
- 
- /// Whether the `vadcop_final_compressed` proof travels as a Merkle multiproof. Fibonacci STIR:
-@@ -321,6 +321,33 @@ pub fn transcript_arity(family: &str) -> u64 {
+@@ -321,6 +321,29 @@ pub fn transcript_arity(family: &str) -> u64 {
  /// Elements in one digest (`nFieldElements` in the C++ trees).
  pub const DIGEST_SIZE: u64 = 4;
  
-+/// The family a last proof may be hashed with instead of the key's, so that Bitcoin Script, where
-+/// SHA-256 is an opcode, can verify it. Nothing proves a SHA-256 proof's verification, so no
-+/// circuit has to hash with it.
-+pub const STAGE_FAMILIES: &[&str] = &["sha256"];
-+
-+/// A stage's own hash family in force in the C++ library until this is dropped.
++/// A stage's own hash family (`hashFamily` in its starkinfo) in force in the C++ library until this
++/// is dropped. Only a last proof has one, SHA-256, so that Bitcoin Script can verify it: nothing
++/// proves a last proof's verification, so no circuit has to hash with SHA-256.
 +pub struct StageHashFamily(bool);
 +
 +impl StageHashFamily {
 +    /// `stage` is the stage's `hashFamily`; with `None` the key's family stays.
 +    pub fn enter(stage: Option<&str>) -> Self {
 +        if let Some(family) = stage {
-+            assert!(STAGE_FAMILIES.contains(&family), "unknown stage hash family: {family}");
 +            proofman_starks_lib_c::set_stage_hash_family_c(Some(family));
 +        }
 +        StageHashFamily(stage.is_some())
@@ -73,293 +60,6 @@ index a699a42..6c11934 100644
  
      #[serde(rename = "customCommits")]
      pub custom_commits: Vec<CustomCommits>,
-diff --git a/fields/Cargo.toml b/fields/Cargo.toml
-index 68a1314..6c728a9 100644
---- a/fields/Cargo.toml
-+++ b/fields/Cargo.toml
-@@ -15,6 +15,7 @@ cfg-if = "1.0"
- serde = { version = "1.0.130", default-features = false, features = ["derive"] }
- num-bigint = { version = "0.4", default-features = false }
- blake3 = { workspace = true, default-features = false }
-+sha2 = { version = "0.10", default-features = false }
- 
- [dev-dependencies]
- rand = { workspace = true }
-diff --git a/fields/src/lib.rs b/fields/src/lib.rs
-index 253c8ce..5ff40a0 100644
---- a/fields/src/lib.rs
-+++ b/fields/src/lib.rs
-@@ -15,6 +15,7 @@ mod hash;
- #[cfg(any(all(target_os = "zkvm", target_vendor = "zisk"), test))]
- mod blake3_core;
- mod blake3_transcript;
-+mod sha256;
- mod merkle;
- mod transcript;
- mod transcript_api;
-@@ -30,6 +31,7 @@ pub use goldilocks_quintic_extension::*;
- pub use field::*;
- pub use hash::*;
- pub use blake3_transcript::*;
-+pub use sha256::*;
- pub use merkle::*;
- pub use transcript::*;
- pub use transcript_api::*;
-diff --git a/fields/src/sha256.rs b/fields/src/sha256.rs
-new file mode 100644
-index 0000000..ed55b17
---- /dev/null
-+++ b/fields/src/sha256.rs
-@@ -0,0 +1,249 @@
-+//! SHA-256 as a tree hash and a Fiat-Shamir transcript, for a last proof that Bitcoin Script
-+//! verifies: there SHA-256 is an opcode. The counterpart of the C++ `sha256core`.
-+//!
-+//! ```text
-+//! digest of a stream   D = SHA-256(canonical LE bytes of its words)
-+//! output chunk j       D for j = 0, SHA-256(D || le32(j)) for j > 0
-+//! ```
-+//!
-+//! A chunk is four words, each read little-endian and reduced once. The stream is a whole number
-+//! of 8-byte words and a chunk's preimage is 36 bytes, so the two never collide.
-+
-+use alloc::vec::Vec;
-+
-+use sha2::{Digest, Sha256};
-+
-+use crate::blake3_transcript::canon;
-+use crate::{Hash, PrimeField64};
-+
-+/// Words in a 32-byte chunk.
-+const CHUNK_WORDS: usize = 4;
-+
-+fn words<F: PrimeField64>(chunk: &[u8; 32]) -> [F; 4] {
-+    core::array::from_fn(|i| F::from_u64(canon(u64::from_le_bytes(chunk[8 * i..8 * i + 8].try_into().unwrap()))))
-+}
-+
-+fn absorb<F: PrimeField64>(hasher: &mut Sha256, input: &[F]) {
-+    for x in input {
-+        hasher.update(x.as_canonical_u64().to_le_bytes());
-+    }
-+}
-+
-+/// Output chunk `j` of the stream whose digest is `digest`.
-+fn chunk(digest: &[u8; 32], j: u32) -> [u8; 32] {
-+    if j == 0 {
-+        return *digest;
-+    }
-+    let mut hasher = Sha256::new();
-+    hasher.update(digest);
-+    hasher.update(j.to_le_bytes());
-+    hasher.finalize().into()
-+}
-+
-+fn sha256_hash_le64<F: PrimeField64>(input: &[F]) -> [F; 4] {
-+    let mut hasher = Sha256::new();
-+    absorb(&mut hasher, input);
-+    words(&hasher.finalize().into())
-+}
-+
-+/// SHA-256 as the tree's hash at arity 2: a node is the digest of its two children's eight words,
-+/// a leaf the digest of its row, and the grinding the digest of `[c₀, c₁, c₂, nonce, 0, 0, 0, 0]`.
-+#[derive(Clone, Copy, Debug, Default)]
-+pub struct Sha256_8;
-+
-+impl<F: PrimeField64> Hash<F> for Sha256_8 {
-+    const WIDTH: usize = 8;
-+    const CAPACITY: usize = 4;
-+    type State = [F; 8];
-+
-+    fn hash(state: &mut [F; 8]) {
-+        let dig = sha256_hash_le64::<F>(&state[..]);
-+        state[..4].copy_from_slice(&dig);
-+        state[4..].fill(F::ZERO);
-+    }
-+
-+    fn linear_hash(input: &[F]) -> [F; 4] {
-+        sha256_hash_le64::<F>(input)
-+    }
-+}
-+
-+/// The transcript: SHA-256 of the absorbed stream, challenges from its output chunks.
-+pub struct Sha256Transcript<F: PrimeField64> {
-+    hasher: Sha256,
-+    /// The stream's digest, once something has been read since the last `put`.
-+    digest: Option<[u8; 32]>,
-+    /// The output chunk currently loaded and its index.
-+    loaded: ([F; CHUNK_WORDS], u32),
-+    /// Words already drawn from the output since the last `put`.
-+    offset: usize,
-+}
-+
-+impl<F: PrimeField64> Default for Sha256Transcript<F> {
-+    fn default() -> Self {
-+        Self::new()
-+    }
-+}
-+
-+impl<F: PrimeField64> Sha256Transcript<F> {
-+    pub fn new() -> Self {
-+        Sha256Transcript { hasher: Sha256::new(), digest: None, loaded: ([F::ZERO; CHUNK_WORDS], 0), offset: 0 }
-+    }
-+
-+    pub fn put(&mut self, inputs: &[F]) {
-+        if inputs.is_empty() {
-+            return; // an empty put leaves the output position untouched, as in the C++
-+        }
-+        absorb(&mut self.hasher, inputs);
-+        self.digest = None;
-+        self.offset = 0;
-+    }
-+
-+    fn get_fields1(&mut self) -> F {
-+        let j = (self.offset / CHUNK_WORDS) as u32;
-+        if self.digest.is_none() || self.loaded.1 != j {
-+            let digest: [u8; 32] = self.hasher.clone().finalize().into();
-+            self.digest = Some(digest);
-+            self.loaded = (words(&chunk(&digest, j)), j);
-+        }
-+        let v = self.loaded.0[self.offset % CHUNK_WORDS];
-+        self.offset += 1;
-+        v
-+    }
-+
-+    /// The digest of the transcript so far. Does **not** consume.
-+    pub fn get_state(&mut self) -> Vec<F> {
-+        words::<F>(&self.hasher.clone().finalize().into()).to_vec()
-+    }
-+
-+    pub fn get_field(&mut self, value: &mut [F]) {
-+        for v in value.iter_mut().take(3) {
-+            *v = self.get_fields1();
-+        }
-+    }
-+
-+    /// The bit-packing of `Blake3Transcript::get_permutations`.
-+    pub fn get_permutations(&mut self, n: u64, n_bits: u64) -> Vec<u64> {
-+        let total_bits = n * n_bits;
-+        let n_fields = ((total_bits - 1) / 63) + 1;
-+        let fields: Vec<F> = (0..n_fields).map(|_| self.get_fields1()).collect();
-+
-+        let mut cur_field = 0usize;
-+        let mut cur_bit = 0u64;
-+        let mut permutations = alloc::vec![0u64; n as usize];
-+        for slot in permutations.iter_mut() {
-+            let mut a = 0u64;
-+            for j in 0..n_bits {
-+                if (fields[cur_field].as_canonical_u64() >> cur_bit) & 1 == 1 {
-+                    a += 1 << j;
-+                }
-+                cur_bit += 1;
-+                if cur_bit == 63 {
-+                    cur_bit = 0;
-+                    cur_field += 1;
-+                }
-+            }
-+            *slot = a;
-+        }
-+        permutations
-+    }
-+}
-+
-+impl<F: PrimeField64> crate::transcript::TranscriptLike<F> for Sha256Transcript<F> {
-+    fn new_transcript() -> Self {
-+        Self::new()
-+    }
-+    fn put(&mut self, inputs: &[F]) {
-+        Sha256Transcript::put(self, inputs)
-+    }
-+    fn get_field(&mut self, value: &mut [F]) {
-+        Sha256Transcript::get_field(self, value)
-+    }
-+    fn get_state(&mut self) -> Vec<F> {
-+        Sha256Transcript::get_state(self)
-+    }
-+    fn get_permutations(&mut self, n: u64, n_bits: u64) -> Vec<u64> {
-+        Sha256Transcript::get_permutations(self, n, n_bits)
-+    }
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+    use crate::Goldilocks;
-+
-+    fn elems(n: usize) -> Vec<Goldilocks> {
-+        // Above p on purpose: the hash is not invariant under +p.
-+        (0..n as u64).map(|i| Goldilocks::from_u64(0x9E3779B97F4A7C15u64.wrapping_mul(i + 1))).collect()
-+    }
-+
-+    fn u64s(x: &[Goldilocks]) -> Vec<u64> {
-+        x.iter().map(|v| v.as_canonical_u64()).collect()
-+    }
-+
-+    /// The values `sha256core` gives for the same inputs (checked there against Python's hashlib).
-+    #[test]
-+    fn matches_the_cpp_core() {
-+        assert_eq!(
-+            u64s(&<Sha256_8 as Hash<Goldilocks>>::linear_hash(&elems(21))),
-+            [4655386983966675392, 18238671905520027704, 11354625151079406449, 1341297125010578830]
-+        );
-+
-+        // `permute8`: output block 0 of eight words, read as the transcript reads it.
-+        let mut t = Sha256Transcript::<Goldilocks>::new();
-+        t.put(&elems(8));
-+        let block: Vec<u64> = (0..8).map(|_| t.get_fields1().as_canonical_u64()).collect();
-+        assert_eq!(
-+            block,
-+            [
-+                18057130643694895478,
-+                13400798530509945656,
-+                4982051037082793359,
-+                1445587901001689518,
-+                13468007772657290932,
-+                11135471859719901266,
-+                6118998251467345655,
-+                11207601145725690781
-+            ]
-+        );
-+        let mut state: [Goldilocks; 8] = elems(8).try_into().unwrap();
-+        <Sha256_8 as Hash<Goldilocks>>::hash(&mut state);
-+        assert_eq!(u64s(&state[..4]), block[..4]);
-+        assert_eq!(u64s(&t.get_state()), block[..4]);
-+
-+        // Output block 3 (words 24..32) of a five-word stream.
-+        let mut t = Sha256Transcript::<Goldilocks>::new();
-+        t.put(&elems(5));
-+        let drawn: Vec<u64> = (0..32).map(|_| t.get_fields1().as_canonical_u64()).collect();
-+        assert_eq!(
-+            drawn[24..],
-+            [
-+                1464500806278166284,
-+                15552402888896948051,
-+                7532096175574190911,
-+                4862023780554311924,
-+                14209649565120503317,
-+                502278909416098229,
-+                16624439043343641253,
-+                5265601191054732984
-+            ]
-+        );
-+    }
-+
-+    #[test]
-+    fn a_put_restarts_the_output_and_an_empty_one_does_not() {
-+        let mut a = Sha256Transcript::<Goldilocks>::new();
-+        a.put(&elems(3));
-+        let first = a.get_fields1();
-+        a.put(&[]);
-+        let second = a.get_fields1();
-+        let mut b = Sha256Transcript::<Goldilocks>::new();
-+        b.put(&elems(3));
-+        assert_eq!((b.get_fields1(), b.get_fields1()), (first, second));
-+
-+        a.put(&elems(1));
-+        let mut c = Sha256Transcript::<Goldilocks>::new();
-+        c.put(&elems(3));
-+        c.put(&elems(1));
-+        assert_eq!(a.get_fields1(), c.get_fields1());
-+    }
-+}
 diff --git a/pil2-stark/src/api/starks_api.cpp b/pil2-stark/src/api/starks_api.cpp
 index 0f4ee82..67280de 100644
 --- a/pil2-stark/src/api/starks_api.cpp
@@ -650,10 +350,10 @@ index 0000000..8cc99c6
 +#endif // SHA256_CORE_HPP
 diff --git a/pil2-stark/src/goldilocks/src/sha256_goldilocks.cpp b/pil2-stark/src/goldilocks/src/sha256_goldilocks.cpp
 new file mode 100644
-index 0000000..a6f6114
+index 0000000..3eaa556
 --- /dev/null
 +++ b/pil2-stark/src/goldilocks/src/sha256_goldilocks.cpp
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,153 @@
 +#include "sha256_goldilocks.hpp"
 +#include "sha256_core.hpp"
 +
@@ -667,13 +367,6 @@ index 0000000..a6f6114
 +{
 +    uint64_t dig[4];
 +    sha256core::hash_le64(reinterpret_cast<const uint64_t *>(input), (uint32_t)size, dig);
-+    for (int i = 0; i < 4; ++i) output[i].fe = dig[i];
-+}
-+
-+void Sha256Goldilocks::permuteTrunc(Goldilocks::Element (&output)[CAPACITY], const Goldilocks::Element (&input)[8])
-+{
-+    uint64_t dig[4];
-+    sha256core::hash_le64(reinterpret_cast<const uint64_t *>(&input[0]), 8, dig);
 +    for (int i = 0; i < 4; ++i) output[i].fe = dig[i];
 +}
 +
@@ -816,10 +509,10 @@ index 0000000..a6f6114
 +}
 diff --git a/pil2-stark/src/goldilocks/src/sha256_goldilocks.hpp b/pil2-stark/src/goldilocks/src/sha256_goldilocks.hpp
 new file mode 100644
-index 0000000..80b7780
+index 0000000..0041d12
 --- /dev/null
 +++ b/pil2-stark/src/goldilocks/src/sha256_goldilocks.hpp
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,38 @@
 +#ifndef SHA256_GOLDILOCKS_HPP
 +#define SHA256_GOLDILOCKS_HPP
 +
@@ -844,7 +537,6 @@ index 0000000..80b7780
 +
 +    static void linearHash(Goldilocks::Element *output, Goldilocks::Element *input, uint64_t size);
 +
-+    static void permuteTrunc(Goldilocks::Element (&output)[CAPACITY], const Goldilocks::Element (&input)[8]);
 +
 +    static void permute(Goldilocks::Element (&output)[8], const Goldilocks::Element (&input)[8]);
 +
@@ -999,10 +691,10 @@ index b503863..69e1a2d 100644
      void put(Goldilocks::Element *input, uint64_t size);
      void getField(uint64_t *output);
 diff --git a/pil2-stark/src/utils/hash_family.hpp b/pil2-stark/src/utils/hash_family.hpp
-index 0e6e62c..3f92377 100644
+index 0e6e62c..01c835a 100644
 --- a/pil2-stark/src/utils/hash_family.hpp
 +++ b/pil2-stark/src/utils/hash_family.hpp
-@@ -9,16 +9,20 @@ enum class HashFamily : uint8_t {
+@@ -9,6 +9,8 @@ enum class HashFamily : uint8_t {
      Undefined = 0,
      // 1 and 2 were Poseidon1 and Poseidon2: retired, never reuse them.
      Blake3    = 3,
@@ -1011,11 +703,7 @@ index 0e6e62c..3f92377 100644
  };
  
  inline HashFamily parseHashFamily(const std::string &id) {
-     if (id == "blake3") return HashFamily::Blake3;
-+    if (id == "sha256") return HashFamily::Sha256;
-     throw std::runtime_error("unknown hash family: " + id);
- }
- 
+@@ -19,6 +21,7 @@ inline HashFamily parseHashFamily(const std::string &id) {
  inline const char *toString(HashFamily h) {
      switch (h) {
          case HashFamily::Blake3:    return "blake3";
@@ -1023,7 +711,7 @@ index 0e6e62c..3f92377 100644
          case HashFamily::Undefined: return "Undefined";
      }
      return "Unknown";
-@@ -28,6 +32,7 @@ inline const char *toString(HashFamily h) {
+@@ -28,6 +31,7 @@ inline const char *toString(HashFamily h) {
  inline HashFamily hashFamilyFromU8(uint8_t v) {
      switch (v) {
          case static_cast<uint8_t>(HashFamily::Blake3):    return HashFamily::Blake3;
@@ -1031,7 +719,7 @@ index 0e6e62c..3f92377 100644
          default: throw std::runtime_error("invalid HashFamily ABI value: " + std::to_string(v));
      }
  }
-@@ -41,7 +46,22 @@ inline HashFamily hashFamilyFromU8(uint8_t v) {
+@@ -41,14 +45,29 @@ inline HashFamily hashFamilyFromU8(uint8_t v) {
  // silent default.
  inline HashFamily g_hash_family = HashFamily::Undefined;
  
@@ -1050,41 +738,19 @@ index 0e6e62c..3f92377 100644
 +}
 +
  inline HashFamily get_hash_family() {
-+    if (g_stage_hash_family != HashFamily::Undefined) return g_stage_hash_family;
-     if (g_hash_family == HashFamily::Undefined) {
+-    if (g_hash_family == HashFamily::Undefined) {
++    const HashFamily f = current_hash_family();
++    if (f == HashFamily::Undefined) {
          throw std::runtime_error(
              "get_hash_family: hash family not set in this linked image. "
-diff --git a/proofman/src/compressed_proof.rs b/proofman/src/compressed_proof.rs
-index 9ed5365..3d2d736 100644
---- a/proofman/src/compressed_proof.rs
-+++ b/proofman/src/compressed_proof.rs
-@@ -1,7 +1,7 @@
- //! A compressed proof's wire form: a multiproof when its key says so, the flat proof otherwise.
- 
- use proofman_common::{hash_family, ProofmanError, ProofmanResult, StarkInfo};
--use proofman_fields::{Blake3Transcript, Blake3_8, Goldilocks};
-+use proofman_fields::{Blake3Transcript, Blake3_8, Goldilocks, Sha256Transcript, Sha256_8};
- use proofman_verifier::{expand_proof, is_multiproof, prune_proof, ProofLayout};
- 
- fn refuse(reason: &str) -> ProofmanError {
-@@ -26,6 +26,9 @@ type CodecFn = fn(&[u64], &[u64], &ProofLayout) -> Option<Vec<u64>>;
- /// (`hash_family::rust_hash_type` / `rust_transcript_type`).
- fn codec(hash: &str, stark_info: &StarkInfo) -> ProofmanResult<(CodecFn, CodecFn)> {
-     type B3 = Blake3Transcript<Goldilocks>;
-+    type S2 = Sha256Transcript<Goldilocks>;
-+    // The stage's own family where it has one, the key's otherwise.
-+    let hash = stark_info.hash_family.as_deref().unwrap_or(hash);
-     let ss = &stark_info.stark_struct;
-     let (mta, ta) = (ss.merkle_tree_arity, ss.transcript_arity);
-     if !hash_family::has_multiproof_codec(hash, mta, ta) {
-@@ -35,6 +38,7 @@ fn codec(hash: &str, stark_info: &StarkInfo) -> ProofmanResult<(CodecFn, CodecFn
+             "Call set_hash_family at startup (GlobalInfo::load on the main "
+             "binary; the WitnessComponent entry point on a witness library).");
      }
-     match hash {
-         "blake3" => Ok((prune_proof::<B3>, expand_proof::<Blake3_8, Blake3_8, B3>)),
-+        "sha256" => Ok((prune_proof::<S2>, expand_proof::<Sha256_8, Sha256_8, S2>)),
-         fam => Err(ProofmanError::InvalidProof(format!("has_multiproof_codec lists {fam} but proofman has no types"))),
-     }
+-    return g_hash_family;
++    return f;
  }
+ 
+ inline void define_hash_family(HashFamily f) {
 diff --git a/proofman/src/recursion.rs b/proofman/src/recursion.rs
 index 7b64bbd..707b7a8 100644
 --- a/proofman/src/recursion.rs
@@ -1099,7 +765,7 @@ index 7b64bbd..707b7a8 100644
  
      let p_setup_addr = p_setup as usize;
 diff --git a/proofman/src/utils.rs b/proofman/src/utils.rs
-index 0c75538..7eec68a 100644
+index 0c75538..32af739 100644
 --- a/proofman/src/utils.rs
 +++ b/proofman/src/utils.rs
 @@ -411,6 +411,8 @@ pub fn check_const_tree<F: PrimeField64>(setup: &Setup<F>, d_buffers: &Option<*m
@@ -1110,15 +776,6 @@ index 0c75538..7eec68a 100644
 +            proofman_common::hash_family::StageHashFamily::enter(setup.stark_info.hash_family.as_deref());
          let const_pols_size = (setup.stark_info.n_constants * (1 << setup.stark_info.stark_struct.n_bits)) as usize;
          let mut const_pols: Vec<F> = create_buffer_fast(const_pols_size);
-         let const_pols_path = setup.setup_path.display().to_string() + ".const";
-@@ -563,6 +565,8 @@ pub fn check_const_pols_gpu<F: PrimeField64>(setup: &Setup<F>) -> ProofmanResult
-     }
- 
-     if needs_regeneration {
-+        let _stage_family =
-+            proofman_common::hash_family::StageHashFamily::enter(setup.stark_info.hash_family.as_deref());
-         let const_pols_size = (setup.stark_info.n_constants * (1 << setup.stark_info.stark_struct.n_bits)) as usize;
-         let const_pols: Vec<F> = create_buffer_fast(const_pols_size);
          let const_pols_path = setup.setup_path.display().to_string() + ".const";
 diff --git a/provers/starks-lib-c/bindings_starks.rs b/provers/starks-lib-c/bindings_starks.rs
 index ced4e87..5de01e0 100644
@@ -1181,16 +838,16 @@ index bd86413..1c6f499 100644
  pub mod setup_recursivef;
 diff --git a/setup/pil2-stark/src/commands/script_compressed_final.rs b/setup/pil2-stark/src/commands/script_compressed_final.rs
 new file mode 100644
-index 0000000..90b9005
+index 0000000..72cf1a6
 --- /dev/null
 +++ b/setup/pil2-stark/src/commands/script_compressed_final.rs
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,112 @@
 +//! Script-compressed-final command: turn an existing `vadcop_final_compressed` stage into one whose
 +//! proof Bitcoin Script verifies.
 +//!
 +//! Two things change, and nothing else has to, because no circuit verifies this stage's proof:
 +//!
-+//! - its hash, for one of `STAGE_FAMILIES` (`sha256`, an opcode in Script);
++//! - its hash, to SHA-256, an opcode in Script;
 +//! - its low-degree test, to FRI with a path of its own for every query below a published level of
 +//!   each tree, and the final polynomial as coefficients.
 +//!
@@ -1215,22 +872,18 @@ index 0000000..90b9005
 +/// Script witness at 26 to 41 queries.
 +const FOLDS: [usize; 3] = [4, 3, 3];
 +const LAST_LEVEL: usize = 5;
++const HASH: &str = "sha256";
 +
 +pub struct ScriptCompressedFinalOptions {
 +    /// Build directory containing `provingKey/<name>/vadcop_final_compressed/`.
 +    pub build_dir: String,
-+    /// The stage's family, one of `proofman_common::hash_family::STAGE_FAMILIES`.
-+    pub hash: String,
 +    /// log2 of the inverse rate.
 +    pub blowup: usize,
 +    /// Proof-of-work bits before the queries are drawn.
 +    pub grinding_bits: usize,
 +}
 +
-+pub fn run_script_compressed_final(opts: &ScriptCompressedFinalOptions) -> Result<[u64; 4]> {
-+    if !proofman_common::hash_family::STAGE_FAMILIES.contains(&opts.hash.as_str()) {
-+        bail!("{} is not a family a last proof can take: {:?}", opts.hash, proofman_common::hash_family::STAGE_FAMILIES);
-+    }
++pub fn run_script_compressed_final(opts: &ScriptCompressedFinalOptions) -> Result<()> {
 +    let proving_key = PathBuf::from(&opts.build_dir).join("provingKey");
 +    let global_info_path = proving_key.join("pilout.globalInfo.json");
 +    let global_info: Value = serde_json::from_str(
@@ -1239,7 +892,6 @@ index 0000000..90b9005
 +    let name = global_info.get("name").and_then(|v| v.as_str()).unwrap_or("pilout");
 +    let key_hash =
 +        global_info.get("hash").and_then(|v| v.as_str()).with_context(|| format!("'hash' missing from {global_info_path:?}"))?;
-+    proofman_starks_lib_c::set_hash_family_c(key_hash);
 +
 +    let base = proving_key.join(name).join("vadcop_final_compressed").join("vadcop_final_compressed");
 +    let file = |ext: &str| format!("{}.{ext}", base.display());
@@ -1287,11 +939,11 @@ index 0000000..90b9005
 +    info.insert("starkStruct".to_string(), serde_json::to_value(&stark_struct)?);
 +    info.insert("security".to_string(), serde_json::to_value(&security)?);
 +    info.insert("multiproof".to_string(), Value::Bool(false));
-+    info.insert("hashFamily".to_string(), Value::String(opts.hash.clone()));
++    info.insert("hashFamily".to_string(), Value::String(HASH.to_string()));
 +    fs::write(&starkinfo_path, serde_json::to_string(&starkinfo)?)?;
 +
 +    let root = {
-+        let _stage_family = proofman_common::hash_family::StageHashFamily::enter(Some(&opts.hash));
++        let _stage_family = proofman_common::hash_family::StageHashFamily::enter(Some(HASH));
 +        compute_const_tree(&const_path, &starkinfo_path, &verkey_json)?
 +    };
 +    fs::write(file("verkey.bin"), root.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>())?;
@@ -1299,6 +951,6 @@ index 0000000..90b9005
 +        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
 +        _ => {}
 +    }
-+    tracing::info!("vadcop_final_compressed of '{name}' now hashes with {}: verkey {root:?}", opts.hash);
-+    Ok(root)
++    tracing::info!("vadcop_final_compressed of '{name}' now hashes with {HASH}: verkey {root:?}");
++    Ok(())
 +}

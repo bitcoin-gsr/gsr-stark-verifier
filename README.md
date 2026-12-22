@@ -406,6 +406,7 @@ tools/      build.sh, run.py, node.py (Taproot spend, evalscript, regtest), mete
 tests/      test_verifier.py
 prover/     risc0-v3.0.6.patch
 reports/    measured runs: plain.json, compress.json, gsr-build.json, gsr-build-placed.json
+zisk/       a separate verifier, for ZisK's last proof at 128 proven bits (see zisk/README.md)
 ```
 
 ## Changes to the generator

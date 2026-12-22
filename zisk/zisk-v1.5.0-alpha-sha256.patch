@@ -102,10 +102,10 @@ index f6a39b2..e53888f 100644
              ZiskProofmanSetupCommand::GenExps(cmd) => cmd.run(),
 diff --git a/cli/src/commands/dev/proofman_setup/script_compressed_final.rs b/cli/src/commands/dev/proofman_setup/script_compressed_final.rs
 new file mode 100644
-index 0000000..2687dfb
+index 0000000..c5bf440
 --- /dev/null
 +++ b/cli/src/commands/dev/proofman_setup/script_compressed_final.rs
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,40 @@
 +use anyhow::Result;
 +use pil2_stark_setup::commands::script_compressed_final::{
 +    run_script_compressed_final, ScriptCompressedFinalOptions,
@@ -115,16 +115,12 @@ index 0000000..2687dfb
 +
 +#[derive(clap::Args)]
 +#[command(author, about, long_about = None, version = ZISK_VERSION_MESSAGE)]
-+/// Give an existing `vadcop_final_compressed` stage a hash family and a FRI schedule of its
-+/// own, so that Bitcoin Script can verify its proof. The stage's circuit is untouched.
++/// Give an existing `vadcop_final_compressed` stage SHA-256 and a FRI schedule of its own, so
++/// that Bitcoin Script can verify its proof. The stage's circuit is untouched.
 +pub(crate) struct ZiskProofmanScriptCompressedFinal {
 +    /// Build directory containing `provingKey/<name>/vadcop_final_compressed/`.
 +    #[arg(short = 'b', long)]
 +    build_dir: String,
-+
-+    /// The stage's hash family
-+    #[arg(long, default_value = "sha256", value_parser = clap::builder::PossibleValuesParser::new(proofman_common::hash_family::STAGE_FAMILIES))]
-+    hash: String,
 +
 +    /// log2 of the inverse rate
 +    #[arg(long, default_value_t = 5)]
@@ -144,12 +140,9 @@ index 0000000..2687dfb
 +        setup_logger(self.verbose.into());
 +        let opts = ScriptCompressedFinalOptions {
 +            build_dir: self.build_dir.clone(),
-+            hash: self.hash.clone(),
 +            blowup: self.blowup,
 +            grinding_bits: self.grinding_bits,
 +        };
-+        let root = run_script_compressed_final(&opts)?;
-+        println!("{root:?}");
-+        Ok(())
++        run_script_compressed_final(&opts)
 +    }
 +}

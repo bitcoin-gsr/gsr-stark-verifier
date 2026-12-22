@@ -18,8 +18,6 @@ def source(s: dict) -> list:
     kind = s["type"]
     if kind == "number":
         return ["number", int(s["value"])]
-    if kind == "Zi":
-        return ["zi", s["boundaryId"]]
     return [kind, s["id"]]
 
 
@@ -43,13 +41,16 @@ def extract(stage: Path) -> dict:
     pieces = [pol for pol in info["cmPolsMap"] if pol["stage"] == 3]
     quotient = [evals.index([3, pol["stagePos"], pol["dim"], info["openingPoints"].index(0)]) for pol in pieces]
     assert len(quotient) == info["qDeg"]
+    # The code ends by dividing by the zerofier; the verifier multiplies the quotient by it instead.
+    *steps, last = code["qVerifier"]["code"]
+    assert last["op"] == "mul" and last["src"][0] == steps[-1]["dest"] and last["src"][1]["type"] == "Zi"
     return {
         "verkey": key,
         "n_bits": struct["nBits"], "domains": struct["logDomainSizes"], "last_level": struct["lastLevelVerification"],
         "queries": struct["numQueries"], "pow_bits": struct["grindingBitsQueries"],
         "widths": [info["mapSectionsN"][k] for k in ("const", "cm1", "cm2", "cm3")],
         "publics": info["nPublics"], "opening_points": info["openingPoints"], "evals": evals, "quotient": quotient,
-        "constraints": [[s["op"], s["dest"]["id"], *map(source, s["src"])] for s in code["qVerifier"]["code"]],
+        "constraints": [[s["op"], s["dest"]["id"], *map(source, s["src"])] for s in steps],
     }
 
 
