@@ -40,6 +40,10 @@ SETUP_ITEMS = ["top1", "top2", "top3", "evals", "top4", "top5", "top6", "final",
 QUERY_ITEMS = [f"{part}{i}" for i in TREES for part in ("path", "row")]
 
 
+# (xi -- its upper lanes, once reduced): nonzero when xi is outside the base field
+XI_CHECK = [pk.CANON, pk.W, "RSHIFT"]
+
+
 def pow_check(bits: int) -> list:
     """(digest -- its first word's top `bits` bits, 0): the proof of work holds when they are equal. The word is read as
     it stands, not reduced."""
@@ -51,6 +55,7 @@ class Gen:
         """`disabled`: labels of checks whose VERIFY becomes DROP. Tests use it to show which check refuses a bad
         witness; the verifier itself disables nothing."""
         self.c, self.shape, self.publics, self.const_top = circuit, ref.Shape(circuit), publics, const_top
+        assert all(w < P for w in ref.words(publics)), "a public value is not a canonical field element"
         assert ref.top_root(const_top) == ref.to_bytes(circuit["verkey"])
         self.disabled, self.labels = disabled, set()
 
@@ -278,8 +283,8 @@ class Gen:
         challenges.append(challenge())
         absorb_top(3)
         xi = challenge()
-        f.canon(xi)
-        f.raw([pk.W, "RSHIFT", *self.verify("xi")], 1)
+        a.pick(xi)
+        f.raw([*XI_CHECK, *self.verify("xi")], 1)
 
         blob = a.roll(items["evals"])
         self.size_check(f, blob, 24 * shape.n_evals)

@@ -217,6 +217,13 @@ class Tampered(unittest.TestCase):
         scripts = parallel(for_statement, [flip(8 * i)(PUBLICS) for i in range(SHAPE.publics)])
         self.assertEqual([r["ok"] for r in run_all([(s, WITNESS) for s in scripts])], [False] * SHAPE.publics)
 
+    def test_public_values_are_canonical(self):
+        # Public value 4, which is 32, as 32 + p: the same in the arithmetic, but hashed differently.
+        publics = ref.words(PUBLICS)
+        self.assertEqual(publics[4], 32)
+        publics[4] += P
+        self.assertRaises(AssertionError, g.Gen, CIRCUIT, ref.to_bytes(publics), CONST_TOP)
+
     def test_other_key(self):
         self.assertFalse(reference_accepts(DATA, {**CIRCUIT, "verkey": [1, 2, 3, 4]}))
         self.assertRaises(AssertionError, g.Gen, {**CIRCUIT, "verkey": [1, 2, 3, 4]}, PUBLICS, CONST_TOP)
@@ -267,7 +274,7 @@ class Arithmetic(unittest.TestCase):
         self.assertEqual(SCRIPT.count(bytes(assemble([pk.W, "RSHIFT", "VERIFY"]).code)), 1)
         in_base_field = {(3, 0, 0): True, (3, P, P): True, (3, 2 * P, 0): True, (3, 1, 0): False, (3, 0, 1): False,
                          (3, P + 1, 0): False}
-        jobs = [fragment(lambda f, x: f.raw([pk.CANON, pk.W, "RSHIFT"], 1, V("upper")), [0], (lanes, 1 << 64, True))
+        jobs = [fragment(lambda f, x: f.raw(g.XI_CHECK, 1, V("upper")), [0], (lanes, 1 << 64, True))
                 for lanes in in_base_field]
         for (lanes, inside), r in zip(in_base_field.items(), run_all(jobs)):
             with self.subTest(xi=lanes):

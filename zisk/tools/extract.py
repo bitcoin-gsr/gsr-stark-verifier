@@ -39,6 +39,7 @@ def extract(stage: Path) -> dict:
             pol = info["cmPolsMap"][ev["id"]]
             tree, col, dim = pol["stage"], pol["stagePos"], pol["dim"]
         evals.append([tree, col, dim, ev["openingPos"]])
+    assert len(set(map(tuple, evals))) == len(evals)  # the script batches a column once per opening point
     pieces = [pol for pol in info["cmPolsMap"] if pol["stage"] == 3]
     quotient = [evals.index([3, pol["stagePos"], pol["dim"], info["openingPoints"].index(0)]) for pol in pieces]
     assert len(quotient) == info["qDeg"]

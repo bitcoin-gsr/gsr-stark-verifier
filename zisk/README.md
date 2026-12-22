@@ -68,7 +68,7 @@ Three things keep it small:
 - The batched openings are checked without a division. `f_0(x)` is a sum of fractions, one for each of the 69
   opening points; the script adds them up as one numerator and one denominator and checks
   `f_0(x) * denominator = numerator`.
-- The final polynomial is one integer with a lane per coefficient. Folding its upper half onto its lower half eight
+- The final polynomial is one integer with an element per coefficient. Folding its upper half onto its lower half eight
   times evaluates it.
 
 The script hashes raw digests, while ZisK reduces each of their words modulo p first. The two disagree only if a word
@@ -138,9 +138,10 @@ pil2-proofman's C++ verifier, and `tools/extract.py` writes `fixtures/circuit.js
 
 ## Review suggestions not taken
 
-One round of independent correctness and minimalism reviews ran on this verifier. The correctness review found that the
-prover's proof of work, which compared the reduced word, made the script refuse about 1 in 33 honest proofs; that and
-its other findings are fixed. These suggestions were left out on purpose:
+Two rounds of independent correctness and minimalism reviews ran on this verifier. The first found that the prover's
+proof of work, which compared the reduced word, made the script refuse about 1 in 33 honest proofs. That and the other
+findings of both rounds are fixed; the fixes after the second round were not reviewed again. These suggestions were left
+out on purpose:
 
 - Reduce `sha256_goldilocks.cpp`'s tree functions to a halving loop, since the arity is always 2. They mirror
   `blake3_goldilocks.cpp` line for line, which keeps the patch easy to review against ZisK's own code.

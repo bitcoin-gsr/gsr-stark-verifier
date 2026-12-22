@@ -1,7 +1,7 @@
 """Reference verifier for ZisK's last proof (`vadcop_final_compressed`) under SHA-256 and FRI.
 
 A port of pil2-proofman's `stark_verify` for the stage that `proofman-setup script-compressed-final` makes. It is the
-specification the Script generator is written against. It differs from the Rust and C++ verifiers in two ways, as the
+specification the Script generator is written against. It differs from pil2-proofman's C++ verifier in two ways, as the
 script does:
 
 - They read every hash output as four field elements and reduce each before use; this verifier hashes the raw 32
