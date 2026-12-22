@@ -4,7 +4,9 @@ A port of pil2-proofman's `stark_verify` for the stage that `proofman-setup scri
 specification the Script generator is written against. It differs from the Rust and C++ verifiers in one way: they
 read every hash output as four field elements and reduce each before use, this verifier and the Script hash the raw
 32 bytes on. The two disagree only when a word of an honest digest is p or more, about once in 2^30 digests, and then
-this one refuses.
+this one refuses. The proof of work is the exception: the prover's search compares the raw word too, as the patch
+makes it. The script also requires the queried element of the later folds' rows in canonical form, as the prover
+writes it, because it puts the element it computed there itself; so does this verifier.
 
 Field elements in the proof are eight little-endian bytes. A word of p or more stands for its residue; the commitments
 bind its bytes, so the prover gains nothing by it.
@@ -218,8 +220,9 @@ def verify(c: dict, data: bytes) -> None:
             goal = gl.add(gl.mul(goal, vf1), gl.mul(num, gl.inv(gl.sub(gl.e(x), zero))))
         for r, k in enumerate(shape.folds):
             n, idx = 1 << k, pos & ((1 << shape.domains[r + 1]) - 1)
-            coset = exts(trees[4 + r]["rows"][q])
-            if coset[(pos & ((1 << shape.domains[r]) - 1)) >> shape.domains[r + 1]] != goal:
+            row = trees[4 + r]["rows"][q]
+            coset, at = exts(row), (pos & ((1 << shape.domains[r]) - 1)) >> shape.domains[r + 1]
+            if (tuple(words(row[24 * at:24 * at + 24])) if r else coset[at]) != goal:
                 raise VerifyError(f"fold {r}")
             # the coset's polynomial at the fold's challenge over the coset's first point
             first = pow(gl.SHIFT, 1 << (shape.domains[0] - shape.domains[r]), P) * pow(gl.w(shape.domains[r]), idx, P)

@@ -350,10 +350,10 @@ index 0000000..8cc99c6
 +#endif // SHA256_CORE_HPP
 diff --git a/pil2-stark/src/goldilocks/src/sha256_goldilocks.cpp b/pil2-stark/src/goldilocks/src/sha256_goldilocks.cpp
 new file mode 100644
-index 0000000..3eaa556
+index 0000000..207f4a3
 --- /dev/null
 +++ b/pil2-stark/src/goldilocks/src/sha256_goldilocks.cpp
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,158 @@
 +#include "sha256_goldilocks.hpp"
 +#include "sha256_core.hpp"
 +
@@ -481,7 +481,6 @@ index 0000000..3eaa556
 +
 +        // STARK grinding contract: state[0..2] = challenge, state[3] = nonce, rest 0.
 +        uint64_t state[8] = {in[0], in[1], in[2], 0, 0, 0, 0, 0};
-+        uint64_t out[8];
 +
 +        for (uint64_t i = tid; i < N; i += nthr)
 +        {
@@ -490,8 +489,14 @@ index 0000000..3eaa556
 +            if (i >= local_found) break;
 +
 +            state[3] = i;
-+            sha256core::hash_le64(state, 8, out); // the first word of output block 0
-+            if (out[0] < level)
++            // The digest's first word as it stands, not reduced: Script compares it so. Below
++            // `level` it is below p, so the reduced word the other verifiers compare is the same.
++            sha256core::Hasher hs;
++            hs.init();
++            hs.absorb(state, 8);
++            uint8_t digest[32];
++            hs.digest(digest);
++            if (sha256core::load_le64(digest) < level)
 +            {
 +#pragma omp critical(grinding_update_sha256)
 +                {

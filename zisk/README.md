@@ -25,7 +25,7 @@ The witness has the same size for every program and every length of execution. T
 proof's 68 public values, so its size depends on them: with all 68 nonzero the spend at rate 1/32 is 295,226 WU. A
 proof of Fibonacci of 90 instead of 10 spends 294,680 WU.
 
-Stock ZisK takes 25 s for this stage. The proof below it is unchanged; it took 8.6 minutes in the run used here.
+Stock ZisK takes 25 to 26 s for this stage. The proof below it is unchanged; it took 8.6 minutes in the run used here.
 Times are single runs on an Apple M4 Pro, CPU only.
 
 Soundness by ZisK's own calculator, in the Johnson-bound regime that is proven: batching 128 bits, folding 138 or
@@ -73,7 +73,8 @@ Three things keep it small:
 
 The script hashes raw digests, while ZisK reduces each of their words modulo p first. The two disagree only if a word
 of an honest digest is p or more, about once in 2^30 digests. The script then refuses, which happens to about one
-honest proof in 2^17.
+honest proof in 2^17. The proof of work cannot be left to chance this way, since the prover picks the nonce by it: the
+patch makes the prover's search compare the raw word, as the script does.
 
 ## Run it
 
@@ -135,8 +136,9 @@ pil2-proofman's C++ verifier, and `tools/extract.py` writes `fixtures/circuit.js
 
 ## Review suggestions not taken
 
-One round of independent correctness and minimalism reviews ran on this verifier. These suggestions were left out on
-purpose:
+One round of independent correctness and minimalism reviews ran on this verifier. The correctness review found that the
+prover's proof of work, which compared the reduced word, made the script refuse about 1 in 33 honest proofs; that and
+its other findings are fixed. These suggestions were left out on purpose:
 
 - Reduce `sha256_goldilocks.cpp`'s tree functions to a halving loop, since the arity is always 2. They mirror
   `blake3_goldilocks.cpp` line for line, which keeps the patch easy to review against ZisK's own code.

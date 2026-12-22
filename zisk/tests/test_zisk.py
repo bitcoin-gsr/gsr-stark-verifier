@@ -20,9 +20,13 @@ ZISK = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ZISK / "verifier"), str(ZISK.parent / "tools")]
 
 import generate as g  # noqa: E402
+import goldilocks as gl  # noqa: E402
 import node  # noqa: E402
+import packed as pk  # noqa: E402
 import reference as ref  # noqa: E402
+from field import SUBTRACT, Field, Macros  # noqa: E402
 from goldilocks import P  # noqa: E402
+from script import Asm, V, assemble  # noqa: E402
 
 CIRCUIT = ref.load_circuit()
 SHAPE = ref.Shape(CIRCUIT)
@@ -83,6 +87,27 @@ def weak_nonce() -> bytes:
     raise AssertionError
 
 
+def constraint_moved(k: int) -> list[bytes]:
+    """The evaluations with the first quotient piece moved so that the constraint check's right side changes in
+    coefficient k alone. The constraints' own evaluations, and the challenges they use, stay as they are."""
+    i = CIRCUIT["quotient"][0]
+    assert all(["eval", i] not in step[2:] for step in CIRCUIT["constraints"])
+    xi = ref.replay(SHAPE, PROOF, [ref.top_root(t["top"]) for t in PROOF["trees"]])[0][3]
+    xn = gl.power(xi, 1 << SHAPE.n_bits)
+    move = gl.mul(tuple(int(j == k) for j in range(3)), gl.inv(gl.sub(xn, gl.ONE)))
+    edit = plus(i, move)
+    return changed("evals", edit)
+
+
+def plus(i: int, value: tuple):
+    """Element i of an item plus `value`."""
+    def edit(b: bytes) -> bytes:
+        ws = ref.words(b)
+        ws[3 * i:3 * i + 3] = [(w + v) % P for w, v in zip(ws[3 * i:3 * i + 3], value)]
+        return ref.to_bytes(ws)
+    return edit
+
+
 CASES = {
     **{f"{n} padded with a zero byte": (changed(n, lambda b: b + b"\0"), f"size {n}")
        for n in g.SETUP_ITEMS + g.QUERY_ITEMS},
@@ -98,6 +123,7 @@ CASES = {
        for r, label in ((1, "merkle 5"), (2, "merkle 6"), (3, "final")) for k in range(3)},
     **{f"tree {i} top node": (changed(f"top{i}", flip(32 * j)), "proof of work") for i in range(1, 7) for j in (0, 31)},
     "evaluations, seen by the constraints": (changed("evals", flip()), "constraint"),
+    **{f"constraint check, coefficient {k} alone": (constraint_moved(k), "constraint") for k in range(3)},
     "evaluations, seen by the transcript": (changed("evals", flip()), "proof of work"),
     "final polynomial": (changed("final", flip()), "proof of work"),
     "nonce": (changed("nonce", flip()), "proof of work"),
@@ -204,6 +230,87 @@ class Tampered(unittest.TestCase):
     def test_other_key(self):
         self.assertFalse(reference_accepts(DATA, {**CIRCUIT, "verkey": [1, 2, 3, 4]}))
         self.assertRaises(AssertionError, g.Gen, {**CIRCUIT, "verkey": [1, 2, 3, 4]}, PUBLICS, CONST_TOP)
+
+
+def enc(n: int) -> bytes:
+    return n.to_bytes((n.bit_length() + 7) // 8, "little")
+
+
+def fragment(build, *inputs: tuple[int, int, bool]) -> bytes:
+    """A script that runs `build(field, operands)` on witness items (value, bound, extension) and leaves 1 if the
+    value it returns is the one `build` expects. `build` returns (value, expected packed integer)."""
+    vs = [V("in", bound, ext) for _, bound, ext in inputs]
+    a, macros = Asm(list(vs)), Macros()
+    f = Field(a, macros)
+    out, expected = build(f, vs)
+    a.roll(out)
+    a.push(expected)
+    ok = a.op("NUMEQUAL", 2, V("ok")).top()
+    while len(a.st) > 1:  # without a plan every read copies, so the inputs and partial results are still there
+        a.raw(assemble(["SWAP", "DROP"]), 2, ok)
+    return bytes(macros.declarations().extend(a.s).code)
+
+
+def packed(*lanes: int) -> int:
+    return pk.pack([x % P for x in lanes])
+
+
+class Arithmetic(unittest.TestCase):
+    """The packed arithmetic at the bounds the generator relies on."""
+
+    def run_fragments(self, cases: dict) -> None:
+        jobs = [(script, [enc(v) for v in values]) for script, values in cases.values()]
+        for name, r in zip(cases, run_all(jobs)):
+            with self.subTest(case=name):
+                self.assertTrue(r["ok"], r["error"])
+
+    def test_at_the_bounds(self):
+        top = (1 << pk.BARRETT_BITS) - 1
+        v = int(pk.EXT_PRODUCT ** 0.5) - 1
+        w = pk.EXT_PRODUCT // pk.REDUCED - 1
+        a, b = (v, v - 1, v - 2), (v - 3, v, v - 1)
+        cases = {
+            "reduce, lanes up to 2^143": (fragment(lambda f, x: (f.canon(x[0]), packed(top, 0, top - P)),
+                                                   (0, 1 << pk.BARRETT_BITS, True)), [pk.pack([top, 0, top - P])]),
+            "canonical form below 3p": (fragment(lambda f, x: (f.canon(x[0]), packed(3 * P - 1, 2 * P, P - 1)),
+                                                 (0, pk.REDUCED, True)), [pk.pack([3 * P - 1, 2 * P, P - 1])]),
+            "product at the largest equal bounds": (
+                fragment(lambda f, x: (f.canon(f.mul(x[0], x[1])), pk.pack(gl.mul(a, b))),
+                         (0, v + 1, True), (0, v + 1, True)), [pk.pack(a), pk.pack(b)]),
+            "product of a reduced and a large operand": (
+                fragment(lambda f, x: (f.canon(f.mul(x[0], x[1])), pk.pack(gl.mul((3 * P - 1,) * 3, (w,) * 3))),
+                         (0, pk.REDUCED, True), (0, w + 1, True)), [pk.pack([3 * P - 1] * 3), pk.pack([w] * 3)]),
+        }
+        # x - y for the largest y each subtraction takes, and just past it
+        for _, k in SUBTRACT:
+            for y in (k - 1, 2 * k - 1):
+                cases[f"0 minus {y.bit_length()}-bit lanes"] = (
+                    fragment(lambda f, x, y=y: (f.canon(f.sub(x[0], x[1])), packed(-y, -y, -y)),
+                             (0, 1, False), (0, y + 1, True)), [0, pk.pack([y] * 3)])
+        self.run_fragments(cases)
+
+    def test_xi_outside_the_base_field(self):
+        """The check that xi has a nonzero upper lane, on xi's canonical form: the DEEP check divides by x - xi w^o."""
+        self.assertEqual(SCRIPT.count(bytes(assemble([pk.W, "RSHIFT", "VERIFY"]).code)), 1)
+        script = fragment(lambda f, x: (f.raw([pk.W, "RSHIFT"], 1, V("upper")) if f.canon(x[0]) else None, 0),
+                          (0, 1 << 64, True))
+        cases = {(3, 0, 0): False, (3, P, P): False, (3, 2 * P, 0): False, (3, 1, 0): True, (3, 0, 1): True,
+                 (3, P + 1, 0): True}
+        jobs = [(script, [enc(pk.pack(lanes))]) for lanes in cases]
+        for (lanes, outside), r in zip(cases.items(), run_all(jobs)):
+            with self.subTest(xi=lanes):
+                # the fragment leaves 1 when xi's upper lanes are all zero
+                self.assertEqual(r["ok"], not outside, r["error"])
+
+    def test_proof_of_work_reads_every_bit(self):
+        check = bytes(assemble([*g.pow_check(SHAPE.pow_bits), "NUMEQUALVERIFY"]).code)
+        self.assertEqual(SCRIPT.count(check), 1)
+        words = [1 << b for b in range(64)] + [P, P + 1, (1 << 64) - 1]
+        script = bytes(assemble([*g.pow_check(SHAPE.pow_bits), "NUMEQUAL"]).code)
+        results = run_all([(script, [w.to_bytes(8, "little") + bytes(24)]) for w in words])
+        for w, r in zip(words, results):
+            with self.subTest(word=hex(w)):
+                self.assertEqual(r["ok"], w < 1 << (64 - SHAPE.pow_bits))
 
 
 if __name__ == "__main__":

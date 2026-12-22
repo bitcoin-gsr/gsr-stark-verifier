@@ -34,6 +34,12 @@ PEEL = ("peel", ["DUP", 24, "LEFT", SPREAD, "SWAP", 24, BIG, "SUBSTR"])
 # (low high -- high * 2^480 + low)
 APPEND = ("append", [pk.LANES * pk.W, "LSHIFT", "ADD"])
 # (transcript -- its first 64 bytes of output)
+def pow_check(bits: int) -> list:
+    """(digest -- its first word's top `bits` bits, 0): the proof of work holds when they are equal. The word is read as
+    it stands, not reduced."""
+    return [8, "LEFT", 64 - bits, "RSHIFT", 0]
+
+
 OUTPUT2 = ("output", ["SHA256", "DUP", (1).to_bytes(4, "little"), "CAT", "SHA256", "CAT"])
 TREES = range(7)  # the constants', the three stages', the three folds'
 SETUP_ITEMS = ["top1", "top2", "top3", "evals", "top4", "top5", "top6", "final", "nonce"]
@@ -328,7 +334,7 @@ class Gen:
         self.size_check(f, nonce, 8)
         a.roll(t)
         f.raw(["SHA256", 24, "LEFT", "SWAP", "CAT"], 2, V("seed"))
-        f.raw(["DUP", bytes(32), "CAT", "SHA256", 8, "LEFT", 64 - shape.pow_bits, "RSHIFT", 0,
+        f.raw(["DUP", bytes(32), "CAT", "SHA256", *pow_check(shape.pow_bits),
                *self.verify("proof of work", "NUMEQUAL")], 1, V("seed"))
         n_words = -(-shape.queries * shape.domains[0] // ref.QUERY_BITS_PER_WORD)
         output: list = ["SHA256"]
