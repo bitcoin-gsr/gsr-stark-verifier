@@ -1,3 +1,17 @@
+diff --git a/cli/src/commands/verify_stark.rs b/cli/src/commands/verify_stark.rs
+index 6498cf6..c58c82b 100644
+--- a/cli/src/commands/verify_stark.rs
++++ b/cli/src/commands/verify_stark.rs
+@@ -73,6 +73,9 @@ impl VerifyStark {
+             _ => &proof.proof,
+         };
+ 
++        // A last stage may hash with a family of its own (see `StageHashFamily`).
++        let _stage_family =
++            hash_family::StageHashFamily::enter(stark_info.as_ref().and_then(|info| info.hash_family.as_deref()));
+         timer_start_info!(VERIFY_STARK);
+         let publics: Vec<Goldilocks> = proof.public_values.iter().map(|&x| Goldilocks::from_u64(x)).collect();
+         let valid = verify_proof::<Goldilocks>(
 diff --git a/common/src/hash_family.rs b/common/src/hash_family.rs
 index d4a6d05..663599a 100644
 --- a/common/src/hash_family.rs
@@ -1154,31 +1168,36 @@ index e49a752..9bbaaf5 100644
  
  pub fn get_proof_pinned_size_c(p_stark_info: *mut c_void) -> u64 {
 diff --git a/setup/pil2-stark/src/commands/mod.rs b/setup/pil2-stark/src/commands/mod.rs
-index bd86413..70cb844 100644
+index bd86413..1c6f499 100644
 --- a/setup/pil2-stark/src/commands/mod.rs
 +++ b/setup/pil2-stark/src/commands/mod.rs
 @@ -2,6 +2,7 @@ pub mod compile_pil;
  pub mod gen_exps;
  pub mod rebuild_witness;
  pub mod recursive_setup;
-+pub mod rehash_compressed_final;
++pub mod script_compressed_final;
  pub mod setup;
  pub mod setup_compressed_final;
  pub mod setup_recursivef;
-diff --git a/setup/pil2-stark/src/commands/rehash_compressed_final.rs b/setup/pil2-stark/src/commands/rehash_compressed_final.rs
+diff --git a/setup/pil2-stark/src/commands/script_compressed_final.rs b/setup/pil2-stark/src/commands/script_compressed_final.rs
 new file mode 100644
-index 0000000..5874e5c
+index 0000000..90b9005
 --- /dev/null
-+++ b/setup/pil2-stark/src/commands/rehash_compressed_final.rs
-@@ -0,0 +1,63 @@
-+//! Rehash-compressed-final command: give an existing `vadcop_final_compressed` stage a hash family
-+//! of its own (`sha256`), so that Bitcoin Script, where SHA-256 is an opcode, can verify its proof.
++++ b/setup/pil2-stark/src/commands/script_compressed_final.rs
+@@ -0,0 +1,117 @@
++//! Script-compressed-final command: turn an existing `vadcop_final_compressed` stage into one whose
++//! proof Bitcoin Script verifies.
 +//!
-+//! Nothing proves this stage's verification, so its trees, transcript and grinding can hash with a
-+//! family no circuit knows. The stage's circuit and witness are untouched: it still verifies the
-+//! vadcop_final under the key's family. Only what depends on the stage's own hash changes: its
-+//! starkinfo is marked with the family, its verkey becomes the constant tree's root under it, and
-+//! the stale constant tree is removed for the prover to rebuild.
++//! Two things change, and nothing else has to, because no circuit verifies this stage's proof:
++//!
++//! - its hash, for one of `STAGE_FAMILIES` (`sha256`, an opcode in Script);
++//! - its low-degree test, to FRI with a path of its own for every query below a published level of
++//!   each tree, and the final polynomial as coefficients.
++//!
++//! The stage's circuit, witness and constraints are untouched: it still verifies the vadcop_final
++//! under the key's family. Its starkinfo gets the family and the solved FRI schedule, its verkey
++//! becomes the constant tree's root, and the stale constant tree is removed for the prover to
++//! rebuild.
 +
 +use std::fs;
 +use std::path::PathBuf;
@@ -1186,16 +1205,29 @@ index 0000000..5874e5c
 +use anyhow::{bail, Context, Result};
 +use serde_json::Value;
 +
++use crate::output::stark_info::solve_low_degree_test;
 +use crate::proving_key::bctree::compute_const_tree;
++use crate::types::output::SecurityInfo;
++use crate::types::security::pcs::{LowDegreeTest as Solved, Pcs};
++use crate::types::stark_struct::{generate_stark_struct, LowDegreeTest, LowDegreeTestKind, StarkSettings};
 +
-+pub struct RehashCompressedFinalOptions {
++/// Folds of the FRI schedule from degree 2^18 to 2^8 and the tree levels published: the smallest
++/// Script witness at 26 to 41 queries.
++const FOLDS: [usize; 3] = [4, 3, 3];
++const LAST_LEVEL: usize = 5;
++
++pub struct ScriptCompressedFinalOptions {
 +    /// Build directory containing `provingKey/<name>/vadcop_final_compressed/`.
 +    pub build_dir: String,
 +    /// The stage's family, one of `proofman_common::hash_family::STAGE_FAMILIES`.
 +    pub hash: String,
++    /// log2 of the inverse rate.
++    pub blowup: usize,
++    /// Proof-of-work bits before the queries are drawn.
++    pub grinding_bits: usize,
 +}
 +
-+pub fn run_rehash_compressed_final(opts: &RehashCompressedFinalOptions) -> Result<[u64; 4]> {
++pub fn run_script_compressed_final(opts: &ScriptCompressedFinalOptions) -> Result<[u64; 4]> {
 +    if !proofman_common::hash_family::STAGE_FAMILIES.contains(&opts.hash.as_str()) {
 +        bail!("{} is not a family a last proof can take: {:?}", opts.hash, proofman_common::hash_family::STAGE_FAMILIES);
 +    }
@@ -1216,10 +1248,46 @@ index 0000000..5874e5c
 +    let mut starkinfo: Value = serde_json::from_str(
 +        &fs::read_to_string(&starkinfo_path).with_context(|| format!("Failed to read {starkinfo_path}"))?,
 +    )?;
-+    starkinfo
-+        .as_object_mut()
-+        .context("starkinfo is not an object")?
-+        .insert("hashFamily".to_string(), Value::String(opts.hash.clone()));
++    let field = |name: &str| starkinfo[name].as_u64().with_context(|| format!("starkinfo has no {name}"));
++    let (q_deg, batch_size) = (field("qDeg")? as usize, field("friBatchSize")?);
++    let n_bits = starkinfo["starkStruct"]["nBits"].as_u64().context("starkinfo has no starkStruct.nBits")? as usize;
++    if q_deg > 1 << opts.blowup {
++        bail!("a blowup of 2^{} cannot hold the quotient's {q_deg} pieces", opts.blowup);
++    }
++    let mut stark_struct = generate_stark_struct(
++        &StarkSettings {
++            initial_blowup_factor: Some(opts.blowup),
++            grinding_bits: Some(opts.grinding_bits),
++            last_level_verification: Some(LAST_LEVEL),
++            low_degree_test: Some(LowDegreeTestKind::Fri),
++            folding_factors: Some(FOLDS.to_vec()),
++            final_pol_coefs: Some(true),
++            ..Default::default()
++        },
++        n_bits,
++        key_hash,
++    );
++    let solved = solve_low_degree_test(&stark_struct, batch_size);
++    let (Solved::Fri(pcs), LowDegreeTest::Fri(fri)) = (&solved, &mut stark_struct.low_degree_test) else {
++        bail!("the Script last stage takes FRI only");
++    };
++    fri.num_queries = pcs.security_params().n_queries as usize;
++    fri.grinding_bits_queries = pcs.security_params().grinding_bits_query as usize;
++    let security = SecurityInfo {
++        proximity_gap: solved.proximity_gap(),
++        proximity_parameter: solved.proximity_parameter(),
++        regime: solved.regime_identifier().to_string(),
++    };
++    for (step, bits) in solved.security_levels() {
++        tracing::info!("security: {step} {bits} bits");
++    }
++    tracing::info!("{}", stark_struct.low_degree_test.describe());
++
++    let info = starkinfo.as_object_mut().context("starkinfo is not an object")?;
++    info.insert("starkStruct".to_string(), serde_json::to_value(&stark_struct)?);
++    info.insert("security".to_string(), serde_json::to_value(&security)?);
++    info.insert("multiproof".to_string(), Value::Bool(false));
++    info.insert("hashFamily".to_string(), Value::String(opts.hash.clone()));
 +    fs::write(&starkinfo_path, serde_json::to_string(&starkinfo)?)?;
 +
 +    let root = {
