@@ -34,16 +34,16 @@ PEEL = ("peel", ["DUP", 24, "LEFT", SPREAD, "SWAP", 24, BIG, "SUBSTR"])
 # (low high -- high * 2^480 + low)
 APPEND = ("append", [pk.LANES * pk.W, "LSHIFT", "ADD"])
 # (transcript -- its first 64 bytes of output)
-def pow_check(bits: int) -> list:
-    """(digest -- its first word's top `bits` bits, 0): the proof of work holds when they are equal. The word is read as
-    it stands, not reduced."""
-    return [8, "LEFT", 64 - bits, "RSHIFT", 0]
-
-
 OUTPUT2 = ("output", ["SHA256", "DUP", (1).to_bytes(4, "little"), "CAT", "SHA256", "CAT"])
 TREES = range(7)  # the constants', the three stages', the three folds'
 SETUP_ITEMS = ["top1", "top2", "top3", "evals", "top4", "top5", "top6", "final", "nonce"]
 QUERY_ITEMS = [f"{part}{i}" for i in TREES for part in ("path", "row")]
+
+
+def pow_check(bits: int) -> list:
+    """(digest -- its first word's top `bits` bits, 0): the proof of work holds when they are equal. The word is read as
+    it stands, not reduced."""
+    return [8, "LEFT", 64 - bits, "RSHIFT", 0]
 
 
 class Gen:
@@ -81,6 +81,7 @@ class Gen:
 
         for op, dest, a, b in self.c["constraints"]:
             x, y = operand(*a), operand(*b)
+            # x - 0 is x: most public values are zero, which is why the script's size depends on the statement
             tmp[dest] = x if (op, y) == ("sub", 0) else {"add": f.add, "sub": f.sub, "mul": f.mul}[op](x, y)
         return tmp[dest]
 

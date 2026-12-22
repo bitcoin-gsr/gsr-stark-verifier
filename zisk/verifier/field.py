@@ -98,8 +98,7 @@ class Field:
     def sum(self, items: list[V]) -> V:
         """Sum of `items`, which must be the top stack values. The generator's first pass only counts reads and leaves
         copies on the stack, which can sit between them; the final pass checks that they do not."""
-        if self.a.plan is not None:
-            assert all(x is y for x, y in zip(self.a.st[-len(items):], items, strict=True)), "operands not on top"
+        assert self.a.plan is None or self.a.st[-len(items):] == items, "operands not on top"
         b = sum(v.bound for v in items)
         assert b <= 1 << pk.BARRETT_BITS, b.bit_length()
         return self.a.add_n(len(items), V("sum", b, any(v.ext for v in items)))

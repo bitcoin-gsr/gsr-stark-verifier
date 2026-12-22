@@ -52,7 +52,7 @@ SHA-256 is used as follows, for a stream of field elements at 8 little-endian by
 |---|---|
 | Merkle leaf, Merkle node, commitment to the publics, the evaluations and the final polynomial | `D = SHA-256(stream)` |
 | Transcript output, 32-byte chunk `j` | `D` for `j = 0`, `SHA-256(D ‖ le32(j))` after that |
-| Proof of work | `SHA-256(challenge ‖ nonce ‖ 32 zero bytes)`, top 27 bits of its first word zero |
+| Proof of work | `SHA-256(challenge ‖ nonce ‖ 32 zero bytes)`, top 27 bits of its first word, unreduced, zero |
 
 ## The verifier
 
@@ -73,7 +73,8 @@ Three things keep it small:
 
 The script hashes raw digests, while ZisK reduces each of their words modulo p first. The two disagree only if a word
 of an honest digest is p or more, about once in 2^30 digests. The script then refuses, which happens to about one
-honest proof in 2^17. The proof of work cannot be left to chance this way, since the prover picks the nonce by it: the
+honest proof in 230,000. The proof of work is different: a word of p or more reduces to less than 2^32 and passes ZisK's
+check, so a prover that searched on reduced words would make the script refuse about one honest proof in 33. The
 patch makes the prover's search compare the raw word, as the script does.
 
 ## Run it
@@ -89,7 +90,8 @@ python3 -m unittest discover -s zisk/tests -v
 ```
 
 The tests give every tampered proof to the full script and to one with only the targeted check enabled, compare the
-script's verdicts with the reference's, and change each of the 68 public values.
+script's verdicts with the reference's, and change each of the 68 public values. They also run the packed arithmetic,
+the xi check and the proof-of-work check on their own, at the bounds the generator relies on.
 
 ## Make a proof
 

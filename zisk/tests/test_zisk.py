@@ -2,11 +2,13 @@
 
 Every check in the script has a label (generate.Gen.verify) and every case names the one it targets. The verifier must
 refuse the case, and so must the verifier with every other check disabled (its VERIFY replaced by DROP). Every label
-but xi is targeted. Scripts run through `bitcoin-util evalscript` with the exact varops budget of their spend.
+but xi is targeted; `Arithmetic` tests the xi check on its own, and the packed arithmetic at its bounds. Scripts run
+through `bitcoin-util evalscript` with the exact varops budget of their spend.
 
     python3 -m unittest discover -s zisk/tests -v
 """
 import functools
+import math
 import multiprocessing
 import os
 import random
@@ -26,12 +28,13 @@ import packed as pk  # noqa: E402
 import reference as ref  # noqa: E402
 from field import SUBTRACT, Field, Macros  # noqa: E402
 from goldilocks import P  # noqa: E402
-from script import Asm, V, assemble  # noqa: E402
+from script import Asm, V, assemble, num  # noqa: E402
 
 CIRCUIT = ref.load_circuit()
 SHAPE = ref.Shape(CIRCUIT)
 DATA = (ZISK / "fixtures/proof.bin").read_bytes()
 PROOF = ref.split(DATA, SHAPE)
+CHALLENGES, _, SEED, _ = ref.replay(SHAPE, PROOF, [ref.top_root(t["top"]) for t in PROOF["trees"]])
 PUBLICS, CONST_TOP = PROOF["publics"], PROOF["trees"][0]["top"]
 WITNESS = g.build_witness(CIRCUIT, DATA)
 GEN = g.Gen(CIRCUIT, PUBLICS, CONST_TOP)
@@ -58,12 +61,12 @@ def flip(at: int = 0):
     return lambda b: b[:at] + bytes([b[at] ^ 1]) + b[at + 1:]
 
 
-def plus_one(lane: int, elements: range | None = None):
-    """Coefficient `lane` of a row's extension elements plus one."""
+def plus(value: tuple, at: int | None = None):
+    """Every extension element of an item, or only element `at`, plus `value`."""
     def edit(b: bytes) -> bytes:
         ws = ref.words(b)
-        for i in elements or range(len(ws) // 3):
-            ws[3 * i + lane] = (ws[3 * i + lane] + 1) % P
+        for i in range(len(ws)) if at is None else range(3 * at, 3 * at + 3):
+            ws[i] = (ws[i] + value[i % 3]) % P
         return ref.to_bytes(ws)
     return edit
 
@@ -73,15 +76,14 @@ def moved_goal(lane: int, rounds: int) -> list[bytes]:
     itself to its fold. The queried element of the later rows is not in the witness, the script puts it there."""
     witness = WITNESS
     for r in range(rounds):
-        witness = changed(f"row{4 + r}", plus_one(lane), 0, witness)
+        witness = changed(f"row{4 + r}", plus(gl.power((0, 1, 0), lane)), 0, witness)
     return witness
 
 
 def weak_nonce() -> bytes:
     """A nonce that leaves 16 of the proof of work's 27 bits zero, and not all of them."""
-    challenge = ref.replay(SHAPE, PROOF, [ref.top_root(t["top"]) for t in PROOF["trees"]])[2][:24]
     for nonce in range(1 << 24):
-        top = ref.words(ref.sha(challenge + nonce.to_bytes(8, "little") + bytes(32)))[0] >> (64 - SHAPE.pow_bits)
+        top = ref.words(ref.sha(SEED[:24] + nonce.to_bytes(8, "little") + bytes(32)))[0] >> (64 - SHAPE.pow_bits)
         if top and top < 1 << (SHAPE.pow_bits - 16):
             return nonce.to_bytes(8, "little")
     raise AssertionError
@@ -92,20 +94,8 @@ def constraint_moved(k: int) -> list[bytes]:
     coefficient k alone. The constraints' own evaluations, and the challenges they use, stay as they are."""
     i = CIRCUIT["quotient"][0]
     assert all(["eval", i] not in step[2:] for step in CIRCUIT["constraints"])
-    xi = ref.replay(SHAPE, PROOF, [ref.top_root(t["top"]) for t in PROOF["trees"]])[0][3]
-    xn = gl.power(xi, 1 << SHAPE.n_bits)
-    move = gl.mul(tuple(int(j == k) for j in range(3)), gl.inv(gl.sub(xn, gl.ONE)))
-    edit = plus(i, move)
-    return changed("evals", edit)
-
-
-def plus(i: int, value: tuple):
-    """Element i of an item plus `value`."""
-    def edit(b: bytes) -> bytes:
-        ws = ref.words(b)
-        ws[3 * i:3 * i + 3] = [(w + v) % P for w, v in zip(ws[3 * i:3 * i + 3], value)]
-        return ref.to_bytes(ws)
-    return edit
+    xn = gl.power(CHALLENGES[3], 1 << SHAPE.n_bits)
+    return changed("evals", plus(gl.mul(gl.power((0, 1, 0), k), gl.inv(gl.sub(xn, gl.ONE))), i))
 
 
 CASES = {
@@ -232,81 +222,62 @@ class Tampered(unittest.TestCase):
         self.assertRaises(AssertionError, g.Gen, {**CIRCUIT, "verkey": [1, 2, 3, 4]}, PUBLICS, CONST_TOP)
 
 
-def enc(n: int) -> bytes:
-    return n.to_bytes((n.bit_length() + 7) // 8, "little")
-
-
-def fragment(build, *inputs: tuple[int, int, bool]) -> bytes:
-    """A script that runs `build(field, operands)` on witness items (value, bound, extension) and leaves 1 if the
-    value it returns is the one `build` expects. `build` returns (value, expected packed integer)."""
+def fragment(build, expected: tuple, *inputs: tuple[list, int, bool]) -> tuple[bytes, list[bytes]]:
+    """A script that leaves 1 if `build(field, operands)` returns `expected`, and its witness. An input is (lanes,
+    bound, extension)."""
     vs = [V("in", bound, ext) for _, bound, ext in inputs]
-    a, macros = Asm(list(vs)), Macros()
+    a, macros = Asm(vs), Macros()
     f = Field(a, macros)
-    out, expected = build(f, vs)
-    a.roll(out)
-    a.push(expected)
+    a.roll(build(f, vs))
+    a.push(pk.pack([x % P for x in expected]))
     ok = a.op("NUMEQUAL", 2, V("ok")).top()
     while len(a.st) > 1:  # without a plan every read copies, so the inputs and partial results are still there
-        a.raw(assemble(["SWAP", "DROP"]), 2, ok)
-    return bytes(macros.declarations().extend(a.s).code)
-
-
-def packed(*lanes: int) -> int:
-    return pk.pack([x % P for x in lanes])
+        f.raw(["SWAP", "DROP"], 2, ok)
+    return bytes(macros.declarations().extend(a.s).code), [num(pk.pack(lanes)) for lanes, _, _ in inputs]
 
 
 class Arithmetic(unittest.TestCase):
     """The packed arithmetic at the bounds the generator relies on."""
 
-    def run_fragments(self, cases: dict) -> None:
-        jobs = [(script, [enc(v) for v in values]) for script, values in cases.values()]
-        for name, r in zip(cases, run_all(jobs)):
-            with self.subTest(case=name):
-                self.assertTrue(r["ok"], r["error"])
-
     def test_at_the_bounds(self):
         top = (1 << pk.BARRETT_BITS) - 1
-        v = int(pk.EXT_PRODUCT ** 0.5) - 1
+        v = math.isqrt(pk.EXT_PRODUCT) - 1
         w = pk.EXT_PRODUCT // pk.REDUCED - 1
-        a, b = (v, v - 1, v - 2), (v - 3, v, v - 1)
+        wide, below_3p, a, b = (top, 0, top - P), (3 * P - 1, 2 * P, P - 1), (v, v - 1, v - 2), (v - 3, v, v - 1)
         cases = {
-            "reduce, lanes up to 2^143": (fragment(lambda f, x: (f.canon(x[0]), packed(top, 0, top - P)),
-                                                   (0, 1 << pk.BARRETT_BITS, True)), [pk.pack([top, 0, top - P])]),
-            "canonical form below 3p": (fragment(lambda f, x: (f.canon(x[0]), packed(3 * P - 1, 2 * P, P - 1)),
-                                                 (0, pk.REDUCED, True)), [pk.pack([3 * P - 1, 2 * P, P - 1])]),
-            "product at the largest equal bounds": (
-                fragment(lambda f, x: (f.canon(f.mul(x[0], x[1])), pk.pack(gl.mul(a, b))),
-                         (0, v + 1, True), (0, v + 1, True)), [pk.pack(a), pk.pack(b)]),
-            "product of a reduced and a large operand": (
-                fragment(lambda f, x: (f.canon(f.mul(x[0], x[1])), pk.pack(gl.mul((3 * P - 1,) * 3, (w,) * 3))),
-                         (0, pk.REDUCED, True), (0, w + 1, True)), [pk.pack([3 * P - 1] * 3), pk.pack([w] * 3)]),
+            "reduce, lanes up to 2^143": fragment(lambda f, x: f.canon(x[0]), wide, (wide, 1 << pk.BARRETT_BITS, True)),
+            "canonical form below 3p": fragment(lambda f, x: f.canon(x[0]), below_3p, (below_3p, pk.REDUCED, True)),
+            "product at the largest equal bounds": fragment(lambda f, x: f.canon(f.mul(*x)), gl.mul(a, b),
+                                                            (a, v + 1, True), (b, v + 1, True)),
+            "product of a reduced and a large operand": fragment(
+                lambda f, x: f.canon(f.mul(*x)), gl.mul((3 * P - 1,) * 3, (w,) * 3),
+                ([3 * P - 1] * 3, pk.REDUCED, True), ([w] * 3, w + 1, True)),
         }
-        # x - y for the largest y each subtraction takes, and just past it
+        # x - y for the largest y each subtraction takes, and past it
         for _, k in SUBTRACT:
             for y in (k - 1, 2 * k - 1):
-                cases[f"0 minus {y.bit_length()}-bit lanes"] = (
-                    fragment(lambda f, x, y=y: (f.canon(f.sub(x[0], x[1])), packed(-y, -y, -y)),
-                             (0, 1, False), (0, y + 1, True)), [0, pk.pack([y] * 3)])
-        self.run_fragments(cases)
+                cases[f"0 minus {y.bit_length()}-bit lanes"] = fragment(
+                    lambda f, x: f.canon(f.sub(*x)), (-y,) * 3, ([0], 1, False), ([y] * 3, y + 1, True))
+        for name, r in zip(cases, run_all(list(cases.values()))):
+            with self.subTest(case=name):
+                self.assertTrue(r["ok"], r["error"])
 
     def test_xi_outside_the_base_field(self):
         """The check that xi has a nonzero upper lane, on xi's canonical form: the DEEP check divides by x - xi w^o."""
         self.assertEqual(SCRIPT.count(bytes(assemble([pk.W, "RSHIFT", "VERIFY"]).code)), 1)
-        script = fragment(lambda f, x: (f.raw([pk.W, "RSHIFT"], 1, V("upper")) if f.canon(x[0]) else None, 0),
-                          (0, 1 << 64, True))
-        cases = {(3, 0, 0): False, (3, P, P): False, (3, 2 * P, 0): False, (3, 1, 0): True, (3, 0, 1): True,
-                 (3, P + 1, 0): True}
-        jobs = [(script, [enc(pk.pack(lanes))]) for lanes in cases]
-        for (lanes, outside), r in zip(cases.items(), run_all(jobs)):
+        in_base_field = {(3, 0, 0): True, (3, P, P): True, (3, 2 * P, 0): True, (3, 1, 0): False, (3, 0, 1): False,
+                         (3, P + 1, 0): False}
+        jobs = [fragment(lambda f, x: f.raw([pk.CANON, pk.W, "RSHIFT"], 1, V("upper")), [0], (lanes, 1 << 64, True))
+                for lanes in in_base_field]
+        for (lanes, inside), r in zip(in_base_field.items(), run_all(jobs)):
             with self.subTest(xi=lanes):
-                # the fragment leaves 1 when xi's upper lanes are all zero
-                self.assertEqual(r["ok"], not outside, r["error"])
+                self.assertEqual(r["ok"], inside, r["error"])
 
     def test_proof_of_work_reads_every_bit(self):
-        check = bytes(assemble([*g.pow_check(SHAPE.pow_bits), "NUMEQUALVERIFY"]).code)
-        self.assertEqual(SCRIPT.count(check), 1)
+        ops = g.pow_check(SHAPE.pow_bits)
+        self.assertEqual(SCRIPT.count(bytes(assemble([*ops, "NUMEQUALVERIFY"]).code)), 1)
         words = [1 << b for b in range(64)] + [P, P + 1, (1 << 64) - 1]
-        script = bytes(assemble([*g.pow_check(SHAPE.pow_bits), "NUMEQUAL"]).code)
+        script = bytes(assemble([*ops, "NUMEQUAL"]).code)
         results = run_all([(script, [w.to_bytes(8, "little") + bytes(24)]) for w in words])
         for w, r in zip(words, results):
             with self.subTest(word=hex(w)):

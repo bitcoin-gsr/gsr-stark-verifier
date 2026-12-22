@@ -28,7 +28,7 @@ def extract(stage: Path) -> dict:
     struct = info["starkStruct"]
     assert struct.get("lowDegreeTest", "FRI") == "FRI" and struct["finalPolCoefs"] and struct["hashCommits"]
     assert info["hashFamily"] == "sha256" and struct["merkleTreeArity"] == 2 and not info["multiproof"]
-    assert not (info["airValuesMap"] or info["airgroupValuesMap"] or info["proofValuesMap"])  # none absorbed
+    assert not (info["airValuesMap"] or info["airgroupValuesMap"] or info["proofValuesMap"])  # the transcript would absorb them
     assert info["nStages"] == 2 and not info["customCommits"] and [b["name"] for b in info["boundaries"]] == ["everyRow"]
     # An opening: the tree (0 constants, then the stages), the column and the width of what it opens, and at which point.
     evals = []
