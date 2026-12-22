@@ -1,0 +1,260 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 615d1df..838adf3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -180,34 +180,34 @@ zisk-gpu-witness = { path = "gpu-witness", version = "1.5.0-alpha" }
+ # proofman-starks-lib-c = { git = "https://github.com/0xPolygonHermez/pil2-proofman.git", branch = "pre-develop-1.5.0-alpha", version = "1.5.0-alpha" }
+ 
+ # Proofman crates.io (enable once pil2-proofman is published; use instead of the path/git blocks)
+-proofman = "1.5.0-alpha"
+-proofman-common = "1.5.0-alpha"
+-proofman-macros = "1.5.0-alpha"
+-proofman-verifier = { version = "1.5.0-alpha", default-features = false }
+-proofman-util = "1.5.0-alpha"
+-pil2-std-lib = "1.5.0-alpha"
+-proofman-witness = "1.5.0-alpha"
+-proofman-fields = "1.5.0-alpha"
+-proofman-pilfflonk = "1.5.0-alpha"
+-pil2-stark-setup = "1.5.0-alpha"
+-pil2-stark-recurser = "1.5.0-alpha"
+-pil2-pilout = "1.5.0-alpha"
+-proofman-starks-lib-c = "1.5.0-alpha"
++# proofman = "1.5.0-alpha"
++# proofman-common = "1.5.0-alpha"
++# proofman-macros = "1.5.0-alpha"
++# proofman-verifier = { version = "1.5.0-alpha", default-features = false }
++# proofman-util = "1.5.0-alpha"
++# pil2-std-lib = "1.5.0-alpha"
++# proofman-witness = "1.5.0-alpha"
++# proofman-fields = "1.5.0-alpha"
++# proofman-pilfflonk = "1.5.0-alpha"
++# pil2-stark-setup = "1.5.0-alpha"
++# pil2-stark-recurser = "1.5.0-alpha"
++# pil2-pilout = "1.5.0-alpha"
++# proofman-starks-lib-c = "1.5.0-alpha"
+ 
+ # Proofman Local development
+-# proofman = { path = "../pil2-proofman/proofman", version = "1.5.0-alpha" }
+-# proofman-common = { path = "../pil2-proofman/common", version = "1.5.0-alpha" }
+-# proofman-pilfflonk = { path = "../pil2-proofman/pilfflonk", version = "1.5.0-alpha" }
+-# proofman-macros = { path = "../pil2-proofman/macros", version = "1.5.0-alpha" }
+-# proofman-verifier = { path = "../pil2-proofman/verifier", version = "1.5.0-alpha", default-features = false }
+-# proofman-util = { path = "../pil2-proofman/util", version = "1.5.0-alpha" }
+-# pil2-std-lib = { path = "../pil2-proofman/pil2-components/lib/std/rs", version = "1.5.0-alpha" }
+-# proofman-witness = { path = "../pil2-proofman/witness", version = "1.5.0-alpha" }
+-# proofman-fields = { path = "../pil2-proofman/fields", version = "1.5.0-alpha" }
+-# pil2-stark-setup = { path = "../pil2-proofman/setup/pil2-stark", version = "1.5.0-alpha" }
+-# pil2-stark-recurser = { path = "../pil2-proofman/setup/stark-recurser", version = "1.5.0-alpha" }
+-# pil2-pilout = { path = "../pil2-proofman/pilout", version = "1.5.0-alpha" }
+-# proofman-starks-lib-c = { path = "../pil2-proofman/provers/starks-lib-c", version = "1.5.0-alpha" }
++proofman = { path = "../pil2-proofman/proofman", version = "1.5.0-alpha" }
++proofman-common = { path = "../pil2-proofman/common", version = "1.5.0-alpha" }
++proofman-pilfflonk = { path = "../pil2-proofman/pilfflonk", version = "1.5.0-alpha" }
++proofman-macros = { path = "../pil2-proofman/macros", version = "1.5.0-alpha" }
++proofman-verifier = { path = "../pil2-proofman/verifier", version = "1.5.0-alpha", default-features = false }
++proofman-util = { path = "../pil2-proofman/util", version = "1.5.0-alpha" }
++pil2-std-lib = { path = "../pil2-proofman/pil2-components/lib/std/rs", version = "1.5.0-alpha" }
++proofman-witness = { path = "../pil2-proofman/witness", version = "1.5.0-alpha" }
++proofman-fields = { path = "../pil2-proofman/fields", version = "1.5.0-alpha" }
++pil2-stark-setup = { path = "../pil2-proofman/setup/pil2-stark", version = "1.5.0-alpha" }
++pil2-stark-recurser = { path = "../pil2-proofman/setup/stark-recurser", version = "1.5.0-alpha" }
++pil2-pilout = { path = "../pil2-proofman/pilout", version = "1.5.0-alpha" }
++proofman-starks-lib-c = { path = "../pil2-proofman/provers/starks-lib-c", version = "1.5.0-alpha" }
+ 
+ # External dependencies
+ arc-swap = "1"
+diff --git a/cli/src/commands/dev/proofman_setup.rs b/cli/src/commands/dev/proofman_setup.rs
+index f6a39b2..4033ca9 100644
+--- a/cli/src/commands/dev/proofman_setup.rs
++++ b/cli/src/commands/dev/proofman_setup.rs
+@@ -4,6 +4,7 @@ use zisk_build::ZISK_VERSION_MESSAGE;
+ mod compile_pil;
+ mod gen_exps;
+ mod rebuild_witness_libs;
++mod rehash_compressed_final;
+ mod setup;
+ mod setup_compressed_final;
+ mod setup_recursive_test;
+@@ -13,6 +14,7 @@ mod stats;
+ pub(crate) use compile_pil::ZiskProofmanCompilePil;
+ pub(crate) use gen_exps::ZiskProofmanGenExps;
+ pub(crate) use rebuild_witness_libs::ZiskProofmanRebuildWitnessLibs;
++pub(crate) use rehash_compressed_final::ZiskProofmanRehashCompressedFinal;
+ pub(crate) use setup::ZiskProofmanSetupSetup;
+ pub(crate) use setup_compressed_final::ZiskProofmanSetupCompressedFinal;
+ pub(crate) use setup_recursive_test::ZiskProofmanSetupRecursiveTest;
+@@ -38,6 +40,8 @@ pub(crate) enum ZiskProofmanSetupCommand {
+     /// Re-run only the `vadcop_final_compressed` stage on top of an existing
+     /// provingKey/<name>/vadcop_final/.
+     SetupCompressedFinal(ZiskProofmanSetupCompressedFinal),
++    /// Give an existing `vadcop_final_compressed` stage a hash family of its own (sha256).
++    RehashCompressedFinal(ZiskProofmanRehashCompressedFinal),
+     /// Set up a test recursive circuit from a user-provided circom file.
+     SetupRecursiveTest(ZiskProofmanSetupRecursiveTest),
+     /// Rebuild every witness library (.so/.dylib) in an existing provingKey
+@@ -61,6 +65,7 @@ impl ProofmanSetupCmd {
+             ZiskProofmanSetupCommand::Stats(cmd) => cmd.run(),
+             ZiskProofmanSetupCommand::SetupSnark(cmd) => cmd.run(),
+             ZiskProofmanSetupCommand::SetupCompressedFinal(cmd) => cmd.run(),
++            ZiskProofmanSetupCommand::RehashCompressedFinal(cmd) => cmd.run(),
+             ZiskProofmanSetupCommand::SetupRecursiveTest(cmd) => cmd.run(),
+             ZiskProofmanSetupCommand::RebuildWitnessLibs(cmd) => cmd.run(),
+             ZiskProofmanSetupCommand::GenExps(cmd) => cmd.run(),
+diff --git a/cli/src/commands/dev/proofman_setup/rehash_compressed_final.rs b/cli/src/commands/dev/proofman_setup/rehash_compressed_final.rs
+new file mode 100644
+index 0000000..a70db1c
+--- /dev/null
++++ b/cli/src/commands/dev/proofman_setup/rehash_compressed_final.rs
+@@ -0,0 +1,37 @@
++use anyhow::Result;
++use pil2_stark_setup::commands::rehash_compressed_final::{
++    run_rehash_compressed_final, RehashCompressedFinalOptions,
++};
++use zisk_build::ZISK_VERSION_MESSAGE;
++use zisk_prover_backend::setup_logger;
++
++#[derive(clap::Args)]
++#[command(author, about, long_about = None, version = ZISK_VERSION_MESSAGE)]
++/// Give an existing `vadcop_final_compressed` stage a hash family of its own, so that
++/// Bitcoin Script can verify its proof. The stage's circuit is untouched.
++pub(crate) struct ZiskProofmanRehashCompressedFinal {
++    /// Build directory containing `provingKey/<name>/vadcop_final_compressed/`.
++    #[arg(short = 'b', long)]
++    build_dir: String,
++
++    /// The stage's hash family
++    #[arg(long, default_value = "sha256", value_parser = clap::builder::PossibleValuesParser::new(proofman_common::hash_family::STAGE_FAMILIES))]
++    hash: String,
++
++    /// Verbosity (-v, -vv)
++    #[arg(short = 'v', long, action = clap::ArgAction::Count)]
++    verbose: u8,
++}
++
++impl ZiskProofmanRehashCompressedFinal {
++    pub(crate) fn run(&self) -> Result<()> {
++        setup_logger(self.verbose.into());
++        let opts = RehashCompressedFinalOptions {
++            build_dir: self.build_dir.clone(),
++            hash: self.hash.clone(),
++        };
++        let root = run_rehash_compressed_final(&opts)?;
++        println!("{root:?}");
++        Ok(())
++    }
++}
+diff --git a/verifier/src/blake3/vadcop_final_compressed.rs b/verifier/src/blake3/vadcop_final_compressed.rs
+index b46d555..84ee078 100644
+--- a/verifier/src/blake3/vadcop_final_compressed.rs
++++ b/verifier/src/blake3/vadcop_final_compressed.rs
+@@ -4150,7 +4150,7 @@ fn q_verify_chunk_39(tmp_3: &mut [CubicExtensionField<Goldilocks>], zi: &[CubicE
+ 
+ #[rustfmt::skip]
+ #[allow(clippy::all)]
+-fn q_verify(challenges: &[CubicExtensionField<Goldilocks>], evals: &[CubicExtensionField<Goldilocks>], _publics: &[Goldilocks], zi: &[CubicExtensionField<Goldilocks>]) -> CubicExtensionField<Goldilocks> {
++pub(crate) fn q_verify(challenges: &[CubicExtensionField<Goldilocks>], evals: &[CubicExtensionField<Goldilocks>], _publics: &[Goldilocks], zi: &[CubicExtensionField<Goldilocks>]) -> CubicExtensionField<Goldilocks> {
+     let mut tmp_3 = vec![CubicExtensionField { value: [Goldilocks::ZERO, Goldilocks::ZERO, Goldilocks::ZERO] }; 71];
+     q_verify_chunk_0(&mut tmp_3, challenges, evals, _publics);
+     q_verify_chunk_1(&mut tmp_3, challenges, evals, _publics);
+@@ -4196,7 +4196,7 @@ fn q_verify(challenges: &[CubicExtensionField<Goldilocks>], evals: &[CubicExtens
+ }
+ 
+ #[rustfmt::skip]
+-fn verifier_info() -> StirVerifierInfo {
++pub(crate) fn verifier_info() -> StirVerifierInfo {
+     StirVerifierInfo {
+         n_stages: 2,
+         n_constants: 43,
+diff --git a/verifier/src/lib.rs b/verifier/src/lib.rs
+index 7de9978..3ac8569 100644
+--- a/verifier/src/lib.rs
++++ b/verifier/src/lib.rs
+@@ -18,6 +18,8 @@ pub mod blake3 {
+     pub mod vadcop_final_compressed;
+ }
+ 
++pub mod sha256;
++
+ mod decode;
+ pub mod keys;
+ mod verifier;
+diff --git a/verifier/src/sha256.rs b/verifier/src/sha256.rs
+new file mode 100644
+index 0000000..10e351b
+--- /dev/null
++++ b/verifier/src/sha256.rs
+@@ -0,0 +1,29 @@
++//! The compressed last proof of a key whose `vadcop_final_compressed` stage hashes with SHA-256
++//! (`proofman-setup rehash-compressed-final`), for Bitcoin Script to verify. The circuit is the
++//! blake3 key's, so its constraint check and geometry are that module's; only the hash differs.
++
++use proofman_fields::{Goldilocks, Sha256Transcript, Sha256_8};
++use proofman_verifier::{stark_verify_stir, VadcopFinalProof};
++
++use crate::blake3::vadcop_final_compressed::{q_verify, verifier_info};
++
++pub fn verify(proof: &VadcopFinalProof, vk: &[u64]) -> bool {
++    verify_u64(&proof.proof_with_publics(), vk)
++}
++
++/// `proof` is `[n_publics][publics][proof]`, a multiproof as the prover writes it.
++pub fn verify_u64(proof: &[u64], vk: &[u64]) -> bool {
++    let info = verifier_info();
++    let Some(flat) =
++        proofman_verifier::expand_proof::<Sha256_8, Sha256_8, Sha256Transcript<Goldilocks>>(
++            proof,
++            vk,
++            &info.proof_layout(),
++        )
++    else {
++        return false;
++    };
++    stark_verify_stir::<Sha256_8, Sha256_8, Sha256Transcript<Goldilocks>, Sha256_8>(
++        &flat, vk, &info, q_verify,
++    )
++}
+diff --git a/verifier/tests/sha256_last_proof.rs b/verifier/tests/sha256_last_proof.rs
+new file mode 100644
+index 0000000..32be71b
+--- /dev/null
++++ b/verifier/tests/sha256_last_proof.rs
+@@ -0,0 +1,39 @@
++//! A compressed last proof under SHA-256, as `cargo-zisk wrap --minimal` saves it from a key
++//! rehashed with `proofman-setup rehash-compressed-final`. The files are not fixtures: name them
++//! with `ZISK_SHA256_PROOF` (the saved proof) and `ZISK_SHA256_VK` (the stage's `verkey.json`).
++
++use zisk_verifier::{blake3, decode_saved, sha256};
++
++#[test]
++fn the_sha256_last_proof_verifies_under_sha256_only() {
++    let (Ok(proof_path), Ok(vk_path)) = (std::env::var("ZISK_SHA256_PROOF"), std::env::var("ZISK_SHA256_VK")) else {
++        eprintln!("skipped: ZISK_SHA256_PROOF and ZISK_SHA256_VK are not set");
++        return;
++    };
++    let saved = decode_saved(&std::fs::read(proof_path).unwrap()).unwrap();
++    let vk: Vec<u64> = std::fs::read_to_string(vk_path)
++        .unwrap()
++        .trim()
++        .trim_start_matches('[')
++        .trim_end_matches(']')
++        .split(',')
++        .map(|l| l.trim().parse().unwrap())
++        .collect();
++    assert_eq!(vk.len(), 4);
++    assert!(saved.proof.compressed);
++    println!("proof body: {} B, {} publics", saved.proof.proof.len() * 8, saved.proof.public_values.len());
++
++    assert!(sha256::verify(&saved.proof, &vk), "the proof verifies under SHA-256");
++    assert!(!blake3::vadcop_final_compressed::verify(&saved.proof, &vk), "and not under BLAKE3");
++
++    // Any flipped word must be refused.
++    let words = saved.proof.proof_with_publics();
++    for at in [1, words.len() / 3, words.len() / 2, words.len() - 2] {
++        let mut bad = words.clone();
++        bad[at] ^= 1;
++        assert!(!sha256::verify_u64(&bad, &vk), "a proof with word {at} flipped is refused");
++    }
++    let mut bad_vk = vk.clone();
++    bad_vk[0] ^= 1;
++    assert!(!sha256::verify_u64(&words, &bad_vk), "another key is refused");
++}
