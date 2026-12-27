@@ -1,0 +1,15 @@
+# The rollup's transition program (gsr-rollup, rollup/zkproof/core) as a ZisK guest. Its public output is pi.
+[package]
+name = "bridge-guest-zisk"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+ziskos = { path = "../../build/zisk-build/zisk/ziskos/entrypoint" }
+bridge-core = { path = "../../../gsr-rollup/rollup/zkproof/core" }
+
+[profile.release]
+lto = true
+opt-level = 3
