@@ -1,0 +1,57 @@
+diff --git a/pil2-stark/src/starkpil/gen_proof.hpp b/pil2-stark/src/starkpil/gen_proof.hpp
+index cc0cae2..4710316 100644
+--- a/pil2-stark/src/starkpil/gen_proof.hpp
++++ b/pil2-stark/src/starkpil/gen_proof.hpp
+@@ -134,6 +134,25 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t
+     }
+     TimerStart(STARK_STEP_1);
+     calculateWitnessExpr(setupCtx, params, expressionsCtx);
++    // wrapper/big-step: with PIL2_DUMP_DIR set, write the base-domain traces there as little-endian canonical words
++    const char *dumpDir = getenv("PIL2_DUMP_DIR");
++    auto dumpWords = [&](const char *name, Goldilocks::Element *p, uint64_t words) {
++        std::string path = std::string(dumpDir) + "/" + name;
++        FILE *f = fopen(path.c_str(), "wb");
++        if (f == nullptr) { zklog.error("genProof: cannot write " + path); exitProcess(); }
++        std::vector<uint64_t> buf(1 << 16);
++        for (uint64_t i = 0; i < words; i += buf.size()) {
++            uint64_t n = std::min<uint64_t>(buf.size(), words - i);
++            for (uint64_t j = 0; j < n; j++) buf[j] = Goldilocks::toU64(p[i + j]);
++            fwrite(buf.data(), 8, n, f);
++        }
++        fclose(f);
++    };
++    const uint64_t dumpRows = 1ULL << setupCtx.starkInfo.starkStruct.nBits;
++    if (dumpDir) {
++        dumpWords("cm1.bin", params.trace, dumpRows * setupCtx.starkInfo.mapSectionsN["cm1"]);
++        dumpWords("publics.bin", params.publicInputs, setupCtx.starkInfo.nPublics);
++    }
+     if (!inplace) {
+         starks.commitStage(1, params.trace, params.aux_trace, proof, ntt, buffHelper("buff_helper_fft_1"));
+     }
+@@ -149,6 +168,14 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t
+             starks.getChallenge(transcript, params.challenges[i * FIELD_EXTENSION]);
+         }
+     }
++    if (const char *force = getenv("PIL2_FORCE_STAGE2")) {     // wrapper/big-step: the stage-2 challenges from a file
++        uint64_t forced[2 * FIELD_EXTENSION];
++        FILE *f = fopen(force, "rb");
++        if (f == nullptr || fread(forced, 8, 2 * FIELD_EXTENSION, f) != 2 * FIELD_EXTENSION) { zklog.error("genProof: PIL2_FORCE_STAGE2"); exitProcess(); }
++        fclose(f);
++        for (uint64_t i = 0; i < 2 * FIELD_EXTENSION; i++) params.challenges[i] = Goldilocks::fromU64(forced[i]);
++    }
++    if (dumpDir) dumpWords("challenges2.bin", params.challenges, 2 * FIELD_EXTENSION);
+     // The air's identity, after the stage-2 (bus) challenges every air shares.
+     if (!selfContained) {
+         Goldilocks::Element circuitType = Goldilocks::fromU64(setupCtx.starkInfo.circuitType);
+@@ -163,6 +190,11 @@ void genProof(SetupCtx& setupCtx, uint64_t airgroupId, uint64_t airId, uint64_t
+     TimerStart(CALCULATE_IM_POLS);
+     starks.calculateImPolsExpressions(2, params, expressionsCtx);
+     TimerStopAndLog(CALCULATE_IM_POLS);
++    if (dumpDir) {
++        dumpWords("cm2.bin", &params.aux_trace[setupCtx.starkInfo.mapOffsets[std::make_pair("cm2", false)]],
++                  dumpRows * setupCtx.starkInfo.mapSectionsN["cm2"]);
++        if (getenv("PIL2_DUMP_EXIT")) { fflush(nullptr); std::_Exit(0); }
++    }
+ 
+     if (inplace) {
+         TimerStart(STARK_COMMIT_STAGE_1);
