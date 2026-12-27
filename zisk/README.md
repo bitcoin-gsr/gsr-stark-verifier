@@ -7,6 +7,9 @@ Script.
 
 This is a prototype: unaudited, and built on an alpha release that its authors say is not for production.
 
+`../wrapper/` replaces this last proof by two smaller steps and verifies the second in Script: 71,039 WU at 100
+bits and 97,150 WU at 128, with a slower prover and no written security proof yet.
+
 ## Result
 
 ZisK's Fibonacci example. The spend at rate 1/32 was mined on a regtest node with Tapleaf 0xC2 active; the one at
