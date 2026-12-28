@@ -25,7 +25,9 @@ use whir::*;
 
 pub fn words(path: &str) -> Vec<u64> {
     let b = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {}", path, e));
-    b.par_chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect()
+    let w: Vec<u64> = b.par_chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+    assert!(w.par_iter().all(|x| *x < field::P), "{}: a word is not a field element", path);
+    w
 }
 pub fn times(t: &[(String, f64)]) -> String {
     format!("{{{}}}", t.iter().map(|(k, v)| format!("\"{}\":{:.3}", k, v)).collect::<Vec<_>>().join(","))
@@ -42,7 +44,7 @@ fn main() {
     assert!(pr.ks.len() == pr.queries.len() && pr.ks.iter().sum::<u32>() <= pr.m);
     match args[1].as_str() {
         "last" => last::run(Sha::new(num("digest", 32) as usize), &pr, &o),
-        "bigstep" => bigstep::run(std::sync::Arc::new(Perm::load(o["perm"])), &pr, &o),
+        "bigstep" => bigstep::run(std::sync::Arc::new(Perm::new(&words(o["perm"]))), &pr, &o),
         _ => panic!("last or bigstep"),
     }
 }

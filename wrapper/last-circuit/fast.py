@@ -19,7 +19,7 @@ def perm_file() -> Path:
     """The permutation's constants as the prover reads them."""
     BUILD.mkdir(exist_ok=True)
     path = BUILD / "perm.bin"
-    path.write_bytes(b"".join(x.to_bytes(8, "little") for x in [c for r in gl.RC_FULL for c in r] + gl.RC_PART + gl.DIAG))
+    path.write_bytes(b"".join(x.to_bytes(8, "little") for x in gl.PERM_WORDS))
     return path
 
 

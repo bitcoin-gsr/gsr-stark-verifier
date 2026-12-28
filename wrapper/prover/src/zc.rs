@@ -59,7 +59,11 @@ pub fn zerocheck(code: &Code, mut data: Vec<E>, challenges: &[E], tau: &[E], mut
             for x in 0..=d {
                 for &(op, dest, a, b) in &code.ops {
                     let (a, b) = (v[a as usize], v[b as usize]);
-                    v[dest as usize] = match op { 0 => e_add(a, b), 1 => e_sub(a, b), 2 => e_mul(a, b), 3 => e_scale(b[0], a), _ => e_x(a) };
+                    v[dest as usize] = match op {
+                        0 => e_add(a, b), 1 => e_sub(a, b), 3 => e_scale(b[0], a), 4 => e_x(a),
+                        // a factor of the base field, as every value of a row is in the first round, costs less
+                        _ => match (a[1] | a[2], b[1] | b[2]) { (0, 0) => lift(mul(a[0], b[0])), (_, 0) => e_scale(b[0], a), (0, _) => e_scale(a[0], b), _ => e_mul(a, b) },
+                    };
                 }
                 ys[x] = e_add(ys[x], e_mul(*e, v[code.result]));
                 if x < d { for s in 0..ne { v[s] = e_add(v[s], step[s]); } }

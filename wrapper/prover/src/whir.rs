@@ -26,14 +26,15 @@ pub fn ntt(a: &mut [u64], tw: &[u64]) {
         let j = i.reverse_bits() >> (usize::BITS - log_n);
         if i < j { a.swap(i, j); }
     }
-    let mut len = 2;
+    for p in a.chunks_exact_mut(2) { (p[0], p[1]) = (add(p[0], p[1]), sub(p[0], p[1])); }       // the twiddle is one
+    let mut len = 4;
     while len <= n {
         let (half, stride) = (len / 2, tw.len() * 2 / len);
-        for s in (0..n).step_by(len) {
-            for i in 0..half {
-                let (u, v) = (a[s + i], mul(a[s + i + half], tw[i * stride]));
-                a[s + i] = add(u, v);
-                a[s + i + half] = sub(u, v);
+        for block in a.chunks_exact_mut(len) {
+            let (lo, hi) = block.split_at_mut(half);
+            for ((x, y), w) in lo.iter_mut().zip(hi).zip(tw.iter().step_by(stride)) {
+                let v = mul(*y, *w);
+                (*x, *y) = (add(*x, v), sub(*x, v));
             }
         }
         len <<= 1;
@@ -45,9 +46,25 @@ pub fn twiddles(log_n: u32) -> Vec<u64> {
     t
 }
 
-pub struct Tree<S: Suite> { pub cols: Vec<Vec<u64>>, pub layers: Vec<Vec<S::D>> }
+/// The polynomial c at x: eight Horner chains, one for each exponent mod 8, which the CPU runs side by side.
+fn eval(c: &[u64], x: u64) -> u64 {
+    let (x8, mut acc) = (pow(x, 8), [0u64; 8]);
+    for ch in c.chunks(8).rev() { for (a, v) in acc.iter_mut().zip(ch) { *a = add(mul(*a, x8), *v); } }
+    acc.iter().rev().fold(0, |a, v| add(mul(a, x), *v))
+}
+
+/// A tree over the columns' values on the 2^depth-th roots of unity. values: by coset, a column after the other,
+/// if they were kept; else cols has the columns' coefficients, and a queried leaf is evaluated again.
+pub struct Tree<S: Suite> { values: Vec<Vec<u64>>, cols: Vec<Vec<u64>>, depth: u32, pub layers: Vec<Vec<S::D>> }
 impl<S: Suite> Tree<S> {
-    pub fn leaf(&self, j: usize) -> Vec<u64> { self.cols.iter().map(|c| c[j]).collect() }
+    pub fn leaf(&self, j: usize) -> Vec<u64> {
+        if self.values.is_empty() {
+            let x = pow(root(self.depth), j as u64);
+            return self.cols.par_iter().map(|c| eval(c, x)).collect();
+        }
+        let s = self.values.len().trailing_zeros();
+        self.values[j & ((1 << s) - 1)].chunks(1 << (self.depth - s)).map(|col| col[j >> s]).collect()
+    }
     pub fn top(&self, cap: u32) -> Vec<S::D> { self.layers[self.layers.len() - 1 - cap as usize].clone() }
     pub fn path(&self, mut j: usize, cap: u32) -> Vec<S::D> {
         let mut out = vec![];
@@ -60,25 +77,36 @@ impl<S: Suite> Tree<S> {
 }
 
 /// lanes: the round's coefficients by coordinate (one lane for base-field coefficients, three for extension).
+/// A column has 2^a coefficients and 2^s times as many values. They are computed a coset of the 2^a-th roots at a
+/// time, by a transform of size 2^a, not 2^depth, and hashed right away. Past 2^3 times the coefficients the
+/// values are not kept: they would be most of the prover's memory.
 pub fn commit<S: Suite>(h: &S, lanes: &[Vec<u64>], pr: &Params, i: usize) -> Tree<S> {
     let (k, depth) = (pr.ks[i], pr.depth(i));
-    let tw = twiddles(depth);
+    let a = (lanes[0].len() >> k).trailing_zeros();
+    let (s, n, tw, w) = (depth - a, 1usize << a, twiddles(a), root(depth));
     let jobs: Vec<(usize, usize)> = (0..lanes.len()).flat_map(|l| (0..1usize << k).map(move |e| (l, e))).collect();
-    let cols: Vec<Vec<u64>> = jobs.par_iter().map(|&(l, e)| {
-        let mut col = vec![0u64; 1 << depth];
-        for (t, x) in lanes[l].iter().skip(e).step_by(1 << k).enumerate() { col[t] = *x; }
-        ntt(&mut col, &tw);
-        col
-    }).collect();
-    let mut layers = vec![(0..1usize << depth).into_par_iter().map(|j| {
-        let leaf: Vec<u64> = cols.iter().map(|c| c[j]).collect();
-        h.leaf(&leaf)
-    }).collect::<Vec<_>>()];
+    let cols: Vec<Vec<u64>> = jobs.par_iter().map(|&(l, e)| lanes[l].iter().skip(e).step_by(1 << k).copied().collect()).collect();
+    let (digests, values): (Vec<Vec<S::D>>, Vec<Vec<u64>>) = (0..1usize << s).into_par_iter().map_init(|| (vec![1u64; n], vec![0u64; cols.len() * n]), |(scale, values), c| {
+        let wc = pow(w, c as u64);
+        for t in 1..n { scale[t] = mul(scale[t - 1], wc); }
+        values.par_chunks_mut(n).zip(&cols).for_each(|(v, p)| {
+            for t in 0..n { v[t] = mul(p[t], scale[t]); }
+            ntt(v, &tw);
+        });
+        let digests = (0..n).into_par_iter().with_min_len(64).map_init(|| vec![0u64; cols.len()], |leaf, u| {
+            for (x, v) in leaf.iter_mut().zip(values.chunks(n)) { *x = v[u]; }
+            h.leaf(leaf)
+        }).collect();
+        (digests, if s <= 3 { values.clone() } else { vec![] })
+    }).unzip();
+    // leaf c + (u << s) is the u-th of coset c
+    let mut layers = vec![(0..1usize << depth).into_par_iter().map(|j| digests[j & ((1 << s) - 1)][j >> s]).collect::<Vec<_>>()];
+    drop(digests);
     while layers.last().unwrap().len() > 1 {
         let next = layers.last().unwrap().par_chunks(2).map(|c| h.node(&c[0], &c[1])).collect();
         layers.push(next);
     }
-    Tree { cols, layers }
+    if s <= 3 { Tree { values, cols: vec![], depth, layers } } else { Tree { values: vec![], cols, depth, layers } }
 }
 
 /// eq(point, x) for every x; point[0] pairs with the lowest index bit.
@@ -201,12 +229,12 @@ pub fn open_prove<S: Suite, T: Transcript<S::D>>(h: &S, tr: &mut T, pr: &Params,
             for j in &idx {
                 g = e_mul(g, gamma);
                 let mut z = pow(omega, *j as u64);
-                if tr.wants() {
-                    terms.push((g, lift(z), point.len()));
-                    sum = e_add(sum, e_mul(g, fold(&c, &pow_point(lift(z), n_vars))));
-                }
+                if tr.wants() { terms.push((g, lift(z), point.len())); }
                 let pt: Vec<u64> = (0..n_vars).map(|_| { let x = z; z = mul(z, z); x }).collect();
                 let t = eq_table_base(&pt);
+                if tr.wants() {                          // the polynomial at the point, from its values
+                    sum = e_add(sum, e_mul(g, f.par_iter().zip(&t).map(|(f, x)| e_scale(*x, *f)).reduce(|| ZERO, e_add)));
+                }
                 w.par_iter_mut().zip(&t).for_each(|(w, x)| *w = e_add(*w, e_scale(*x, g)));
             }
             tr.queried(i, sum);

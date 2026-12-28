@@ -34,7 +34,10 @@ fn sha(parts: &[&[u8]]) -> [u8; 32] {
     for p in parts { h.update(p); }
     h.finalize().into()
 }
-fn bytes(elems: &[u64]) -> Vec<u8> { elems.iter().flat_map(|x| x.to_le_bytes()).collect() }
+fn bytes(elems: &[u64]) -> &[u8] {
+    assert!(cfg!(target_endian = "little"));
+    unsafe { std::slice::from_raw_parts(elems.as_ptr() as *const u8, 8 * elems.len()) }      // the words' bytes as they are in memory
+}
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{:02x}", x)).collect() }
 
 impl Sha {
@@ -43,12 +46,12 @@ impl Sha {
 }
 impl Suite for Sha {
     type D = [u8; 32];
-    fn leaf(&self, vals: &[u64]) -> [u8; 32] { self.cut(sha(&[&bytes(vals)])) }
+    fn leaf(&self, vals: &[u64]) -> [u8; 32] { self.cut(sha(&[bytes(vals)])) }
     fn node(&self, l: &[u8; 32], r: &[u8; 32]) -> [u8; 32] { self.cut(sha(&[&l[..self.digest], &r[..self.digest]])) }
     fn show(&self, d: &[u8; 32]) -> String { format!("\"{}\"", hex(&d[..self.digest])) }
 }
 impl Transcript<[u8; 32]> for Sha {
-    fn absorb(&mut self, elems: &[u64]) { self.state = sha(&[&self.state, &bytes(elems)]); }
+    fn absorb(&mut self, elems: &[u64]) { self.state = sha(&[&self.state, bytes(elems)]); }
     fn absorb_top(&mut self, top: &[[u8; 32]]) {
         let joined: Vec<u8> = top.iter().flat_map(|d| d[..self.digest].to_vec()).collect();
         self.state = sha(&[&self.state, &joined]);
@@ -71,7 +74,7 @@ impl Transcript<[u8; 32]> for Sha {
         use rayon::prelude::*;
         let base = self.state;
         let ok = |n: &u64| u64::from_le_bytes(sha(&[&base, &n.to_le_bytes()])[..8].try_into().unwrap()) >> (64 - bits) == 0;
-        let n = (0..u64::MAX).into_par_iter().find_first(ok).unwrap();
+        let n = (0u64..).find_map(|b| (b << 16..(b + 1) << 16).into_par_iter().find_first(ok)).unwrap();     // every core in one stretch
         self.state = sha(&[&base, &n.to_le_bytes()]);
         format!("\"{}\"", hex(&n.to_le_bytes()))
     }
@@ -82,49 +85,53 @@ impl Transcript<[u8; 32]> for Sha {
 pub struct Perm { pub full: [[u64; 8]; 8], pub part: [u64; 22], pub diag: [u64; 8] }
 
 #[inline(always)]
-fn pow7(x: u64) -> u64 { let x2 = mul(x, x); let x3 = mul(x2, x); mul(mul(x3, x3), x) }
+fn pow7(x: u64) -> u64 { let x2 = mul(x, x); mul(mul(x2, x2), mul(x2, x)) }       // x^4 and x^3 do not wait for each other
+/// The sums of a linear layer are taken in 128 bits and reduced once.
 #[inline(always)]
 fn external(s: &mut [u64; 8]) {
-    let mut o = [0u64; 8];
+    let mut o = [0u128; 8];
     for c in [0usize, 4] {
-        let (a, b, d, e) = (s[c], s[c + 1], s[c + 2], s[c + 3]);
-        let (a2, b2, d2, e2) = (add(a, a), add(b, b), add(d, d), add(e, e));
-        let (a4, b4, d4, e4) = (add(a2, a2), add(b2, b2), add(d2, d2), add(e2, e2));
-        o[c] = add(add(add(a4, a), add(add(b4, b2), b)), add(d, add(e2, e)));                 // 5a + 7b + d + 3e
-        o[c + 1] = add(add(a4, add(b4, b2)), add(d, e));                                       // 4a + 6b + d + e
-        o[c + 2] = add(add(a, add(b2, b)), add(add(d4, d), add(add(e4, e2), e)));              // a + 3b + 5d + 7e
-        o[c + 3] = add(add(a, b), add(d4, add(e4, e2)));                                       // a + b + 4d + 6e
+        let (a, b, d, e) = (s[c] as u128, s[c + 1] as u128, s[c + 2] as u128, s[c + 3] as u128);
+        let (t0, t1) = (a + b, d + e);                      // the matrix 5 7 1 3, 4 6 1 1, 1 3 5 7, 1 1 4 6
+        let (t2, t3) = (2 * b + t1, 2 * e + t0);
+        let (t4, t5) = (4 * t1 + t3, 4 * t0 + t2);
+        (o[c], o[c + 1], o[c + 2], o[c + 3]) = (t3 + t5, t5, t2 + t4, t4);
     }
-    for i in 0..8 { s[i] = add(add(o[i], o[i]), o[(i + 4) % 8]); }
+    for i in 0..8 { s[i] = reduce(2 * o[i] + o[(i + 4) % 8]); }
 }
 impl Perm {
-    pub fn load(path: &str) -> Self {
-        let b = std::fs::read(path).expect("permutation constants");
-        assert_eq!(b.len(), 8 * (64 + 22 + 8));
-        let w: Vec<u64> = b.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+    /// From the 64 + 22 + 8 constants.
+    pub fn new(w: &[u64]) -> Self {
+        assert_eq!(w.len(), 64 + 22 + 8);
         let mut p = Perm { full: [[0; 8]; 8], part: [0; 22], diag: [0; 8] };
         for r in 0..8 { p.full[r].copy_from_slice(&w[8 * r..8 * r + 8]); }
         p.part.copy_from_slice(&w[64..86]);
         p.diag.copy_from_slice(&w[86..94]);
         p
     }
-    #[inline]
-    pub fn perm(&self, mut s: [u64; 8]) -> [u64; 8] {
+    /// cell: every S-box output, in the order of gl.py's.
+    #[inline(always)]
+    pub fn perm_cells(&self, mut s: [u64; 8], mut cell: impl FnMut(u64)) -> [u64; 8] {
         external(&mut s);
         for r in 0..8 {
             if r == 4 {
                 for j in 0..22 {
                     s[0] = pow7(add(s[0], self.part[j]));
-                    let mut total = 0;
-                    for x in s { total = add(total, x); }
-                    for i in 0..8 { s[i] = add(total, mul(self.diag[i], s[i])); }
+                    cell(s[0]);
+                    let total: u128 = s.iter().map(|x| *x as u128).sum();          // with a product, below 2^128
+                    for i in 0..8 { s[i] = reduce(total + self.diag[i] as u128 * s[i] as u128); }
                 }
             }
-            for i in 0..8 { s[i] = pow7(add(s[i], self.full[r][i])); }
+            for i in 0..8 {
+                s[i] = pow7(add(s[i], self.full[r][i]));
+                cell(s[i]);
+            }
             external(&mut s);
         }
         s
     }
+    #[inline]
+    pub fn perm(&self, s: [u64; 8]) -> [u64; 8] { self.perm_cells(s, |_| ()) }
 }
 
 #[derive(Clone)]

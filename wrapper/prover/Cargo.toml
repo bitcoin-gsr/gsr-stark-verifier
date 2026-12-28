@@ -3,9 +3,12 @@ name = "prover"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+crate-type = ["cdylib"]
+
 [dependencies]
 rayon = "1"
-sha2 = "0.10"
+sha2 = { version = "=0.11.0", default-features = false }      # 0.11 uses the CPU's SHA-256 instructions on ARM too
 
 [profile.release]
 opt-level = 3

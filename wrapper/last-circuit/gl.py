@@ -141,14 +141,40 @@ def perm_air(F, inp, sbox):
     return cons, _rounds(F, inp, cell)
 
 
-def perm_cells(inp) -> tuple:
-    """(the 86 S-box outputs, the 8 outputs) of the permutation on 8 integers."""
+PERM_WORDS = [c for r in RC_FULL for c in r] + RC_PART + DIAG
+
+
+def _library():
+    """perm_cells by ../prover's library, if it is built (cargo build --release --offline there): in Python the
+    permutation is most of the time of the last circuit's trace."""
+    import ctypes, sys
+    from pathlib import Path
+    lib = Path(__file__).resolve().parent.parent / "prover/target/release" / ("libprover.dylib" if sys.platform == "darwin" else "libprover.so")
+    if not lib.exists():
+        return None
+    run, words, consts = ctypes.CDLL(str(lib)).perm_cells, ctypes.c_uint64 * 102, (ctypes.c_uint64 * 94)(*PERM_WORDS)
+
+    def cells(inp):
+        io = words(*[x % P for x in inp])
+        run(consts, io)
+        return io[8:94], io[94:]
+    return cells
+
+
+def perm_cells(inp, library=_library()) -> tuple:
+    """(the 86 S-box outputs, the 8 outputs) of the permutation on 8 integers; library=None: by the code here."""
+    if library:
+        return library(inp)
     cells = []
 
     def cell(x):
         cells.append(pow(x, 7, P))
         return cells[-1]
     return cells, _rounds(Base, inp, cell)
+
+
+# a library built from another version of the prover would otherwise go unnoticed; test.py compares on more inputs
+assert all(perm_cells(inp) == perm_cells(inp, None) for inp in ([0] * 8, [P - 1] * 8, [3 ** i for i in range(8)])), "rebuild ../prover"
 
 
 def perm(inp) -> list: return perm_cells(inp)[1]

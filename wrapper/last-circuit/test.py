@@ -23,6 +23,14 @@ t0 = time.time()
 def e3(v): return tuple(v[:3])
 
 
+# 0. the prover's library, if built, computes the permutation that gl.py defines
+import gl
+if gl.perm_cells.__defaults__[0]:
+    draw = random.Random(0)
+    for inp in [[0] * 8, [P - 1] * 8, [P + 5, 2 ** 64 + 1, -1] + [0] * 5] + [[draw.randrange(P) for _ in range(8)] for _ in range(200)]:
+        assert gl.perm_cells(inp) == gl.perm_cells(inp, None), inp
+    print("the library's permutation is gl.py's on 203 inputs, S-box outputs included")
+
 KINDS = {"merkle": "output", "final polynomial": "final polynomial", **{name: "tie" for name in bigstep.ZEROS}}
 
 
