@@ -113,7 +113,7 @@ def program(air: Air, wp: whir.Params, vk: tuple) -> vm.Program:
         for c in reversed(cells[:-1]):
             b.fma(c)
         return b.cur
-    assert wp.m == m and wp.ood == 1 and not (wp.fold_pow or wp.query_pow or wp.caps)
+    assert wp.m == m and wp.ood == 1 and not (wp.fold_pow or wp.query_pow or wp.multi)
     for t, x in enumerate(vk):
         b.names[f"vk{t}"] = b.imm(x)
     zero, one = b.imm(0), b.imm(1)

@@ -10,9 +10,11 @@ Needs the verifier repository's build (tools/build.sh there): the node's bitcoin
 """
 from __future__ import annotations
 
+import ast
 import copy
 import hashlib
 import json
+import os
 import pickle
 import random
 import subprocess
@@ -82,7 +84,7 @@ def spend(script: bytes, wit: list, varops: int, funded: bool = True) -> dict:
 
 
 def small_case() -> tuple:
-    """The big step's small system: (layout, constants, trace, the last proof's parameters with Merkle caps and
+    """The big step's small system: (layout, constants, trace, the last proof's parameters with multiproofs and
     grinding, its hash, the constants and trace of an invalid big-step proof)."""
     case = bigstep.small_case()
     air, pr, prog, vk, consts, committed, stage1, stage2, publics = case
@@ -154,8 +156,8 @@ class Periodic:
 
     def node(self, level: int, x: int): return self.layers[level][x % len(self.layers[level])]
     def leaf(self, j: int): return self.leaves[j % len(self.leaves)]
-    def top(self, cap: int): return b"".join(self.node(len(self.layers) - 1 - cap, x) for x in range(1 << cap))
-    def path(self, j: int, cap: int): return [self.node(lv, (j >> lv) ^ 1) for lv in range(len(self.layers) - 1 - cap)]
+    def root(self): return self.node(len(self.layers) - 1, 0)
+    def path(self, j: int): return [self.node(lv, (j >> lv) ^ 1) for lv in range(len(self.layers) - 1)]
 
 
 WORK = {}                # ground nonces by (state, bits, kind): proofs that start alike share them
@@ -165,8 +167,8 @@ def arbitrary_proof(lay: Layout, cs: Consts, wp, H, full: bool = False, edit: tu
                     nonce: tuple = None) -> dict:
     """A proof in shape only: its transcript, its proofs of work and its Merkle paths are real, its field values
     arbitrary. full: ordinary trees, instead of one leaf repeated. edit: (part, word) sets one word to p. swap: as
-    scriptgen.reference takes it. nonce: (which, "short" or "long"): that nonce misses by one bit, or has a ninth
-    byte; which is ("q", round) or ("f", round, message). Also returns the trees and the indices."""
+    scriptgen.reference takes it. nonce: (which, "short" or "long"): that nonce misses by one bit, or has one
+    byte more; which is ("q", round) or ("f", round, message). Also returns the trees and the indices."""
     rng, R, D = random.Random(7), wp.rounds, argument.D
 
     def draw(part, count):
@@ -181,7 +183,7 @@ def arbitrary_proof(lay: Layout, cs: Consts, wp, H, full: bool = False, edit: tu
         kind = nonce[1] if nonce and nonce[0] == which else ""
         key, n = (tr.state, bits, kind), 0
         while key not in WORK:
-            cand = n.to_bytes(8, "little") + b"\0" * (kind == "long")
+            cand = n.to_bytes(whir.NONCE, "little") + b"\0" * (kind == "long")
             if int.from_bytes(hashlib.sha256(tr.state + cand).digest()[:8], "little") >> (64 - bits) == (kind == "short"):
                 WORK[key] = cand
             n += 1
@@ -193,7 +195,7 @@ def arbitrary_proof(lay: Layout, cs: Consts, wp, H, full: bool = False, edit: tu
     for i in range(R):
         made.append(Periodic(H, wp.depth(i), [draw(f"leaf{i}", (1 if i == 0 else 3) << wp.ks[i])
                                               for _ in range(1 << wp.depth(i) if full else 1)]))
-    op = whir.Proof(roots=[t.top(wp.cap(i)) for i, t in enumerate(made)])
+    op = whir.Proof(roots=[t.root() for t in made])
     tr = argument.start(scriptgen.suite(swap), lay, cs, op.roots[0])
     for _ in range(lay.n + 1):
         tr.ext()
@@ -223,10 +225,10 @@ def arbitrary_proof(lay: Layout, cs: Consts, wp, H, full: bool = False, edit: tu
             op.ood.append(ext(f"ood{i}", 1))
             tr.absorb(whir.flat(op.ood[-1]))
         if wp.query_pow:
-            op.nonces.append(work(("q", i), wp.query_pow))
+            op.nonces.append(work(("q", i), wp.qpow(i)))
         indices.append([tr.index(q, wp.depth(i)) for q in range(wp.queries[i])])
         op.leaves.append([made[i].leaf(j) for j in indices[-1]])
-        op.paths.append([made[i].path(j, wp.cap(i)) for j in indices[-1]])
+        op.paths.append(whir.round_paths(wp, i, indices[-1], [made[i].path(j) for j in indices[-1]]))
         if i < R - 1:
             tr.ext()
     op.final_sumcheck = list(zip(*[iter(ext("fsc", 2 * wp.m_final))] * 2))
@@ -259,11 +261,11 @@ def arbitrary(lay: Layout, wp, H) -> None:
                for name in ("expvalue", "expclaim", "explhs", "explast")}
     changes["expfd"] = bytes([items["expfd"][0] ^ 1]) + items["expfd"][1:]
     for name in list(items):                                         # each input, one bit changed
-        if name[:2] in ("to", "pa", "lv", "qn", "sc", "fi", "fs", "oo"):
+        if name[:2] in ("to", "pa", "pm", "lv", "qn", "sc", "fi", "fs", "oo"):
             changes[name] = bytes([items[name][0] ^ 1]) + items[name][1:]
     for name, value in changes.items():
         assert refused({**items, name: value}), name
-    # a nonce one bit short, and one of nine bytes that is ground to be valid
+    # a nonce one bit short, and one a byte longer that is ground to be valid
     nonces = [("f", i, t) for i in range(R) for t in range(wp.ks[i])] + [("q", i) for i in range(R)]
     for which in nonces:
         assert refused(case(full=True, nonce=(which, "short"), fails=["proof of work"])), which
@@ -272,12 +274,13 @@ def arbitrary(lay: Layout, wp, H) -> None:
     # a query reopened at another index: the leaf and the path of that place, so only the index is wrong
     reopened = 0
     for i in range(R):
-        depth, cap = wp.depth(i), wp.cap(i)
+        depth = wp.depth(i)
         for q in (0, wp.queries[i] - 1):
             for bit in range(depth):
                 j = proof["indices"][i][q] ^ 1 << bit
-                op = copy.deepcopy(proof["opening"])
-                op.leaves[i][q], op.paths[i][q] = proof["trees"][i].leaf(j), proof["trees"][i].path(j, cap)
+                op, tree = copy.deepcopy(proof["opening"]), proof["trees"][i]
+                js = [j if t == q else x for t, x in enumerate(proof["indices"][i])]
+                op.leaves[i][q], op.paths[i] = tree.leaf(j), whir.round_paths(wp, i, js, [tree.path(x) for x in js])
                 assert refused(given({**proof, "opening": op}, fails=["merkle"])), (i, q, bit)
                 reopened += 1
     count = 0
@@ -296,7 +299,7 @@ def arbitrary(lay: Layout, wp, H) -> None:
         assert refused(case(Consts.unflat(lay, flat[:i] + [P] + flat[i + 1:]))), i
     # an input a byte longer: those the script reads in pieces, then those the transcript absorbs whole
     one = case()
-    for name in [f"{kind}{i}" for kind in ("lv", "pa", "sc") for i in range(R)] + ["fsc"]:
+    for name in [f"{kind}{i}" for kind in ("lv", "pa", "pm", "sc") for i in range(R) if f"{kind}{i}" in one] + ["fsc"]:
         assert refused({**one, name: one[name] + b"\0"}), name
     for name in ["consts", "vals", "top0", "fin"] + [f"top{i}" for i in range(1, R)] + [f"ood{i}" for i in range(R - 1)]:
         longer = one[name] + b"\0"
@@ -332,17 +335,19 @@ def big_step(args, final: Path = None) -> tuple:
     return cached("bigstep", (args, zisk.params(*args), program, *of), lambda: zisk.prove(*args, *([final] if final else [])))
 
 
-def last_params(h: int, lam: int, blowup: int = 8) -> tuple:
-    """The last proof's WHIR parameters and hash as the model picks them: one tree, 20-bit grinding, each Merkle
-    cap where it costs the fewest bytes."""
-    H = whir.Sha(26 if lam == 100 else 32)
-    d = last_stage.last_design(h, lam, 1, 20, blowup)[1]
-    assert d.ood_samples == 1                           # what Params defaults to and the Script is written for
-    caps = tuple(last_stage.wm.paths_capped(r["depth"], r["q"], H.digest_bytes)[1] for r in d.rounds()[0])
-    return whir.Params(h, blowup, d.ks, d.queries, caps=caps, fold_pow=20, query_pow=20), H
+def last_params(h: int, lam: int, blowup: int = None) -> tuple:
+    """The last proof's WHIR parameters and hash: last_stage.LAST, or at another blowup the fewest queries that
+    security.py's search finds there with the same grinding; each round's paths as one multiproof."""
+    H = whir.Sha(last_stage.DIGEST[lam])
+    b, ks, queries, fold, query = last_stage.LAST[lam]
+    assert h == 22                                      # what the table is for
+    if blowup not in (None, b):
+        b, cmd = blowup, [sys.executable, "-I", "-B", str(Path(__file__).resolve().parents[1] / "security.py"), "search", str(lam), str(blowup), str(fold), ",".join(map(str, query))]
+        ks, queries, _ = ast.literal_eval(subprocess.run(cmd + ["default"] * (lam != 100), capture_output=True, text=True, check=True).stdout)
+    return whir.Params(h, b, ks, queries, fold_pow=fold, query_pow=query, multi=True), H
 
 
-def last_step(args, blowup: int = 8, final: Path = None) -> tuple:
+def last_step(args, blowup: int = None, final: Path = None) -> tuple:
     """The last circuit for that proof, proved by the Rust prover at that blowup: (layout, parameters, hash,
     constants, proof, seconds by step)."""
     air, pr, prog, vk, publics, pf, _ = big_step(args, final)
@@ -356,10 +361,10 @@ def last_step(args, blowup: int = 8, final: Path = None) -> tuple:
         with tempfile.TemporaryDirectory() as tmp:
             proof, times = fast.prove_last(lay, trace, cs, wp, H, Path(tmp))
         return cs, proof, dict(witness=round(t1 - t0, 1), **{k: times[k] for k in ("commit", "zerocheck", "open", "all")})
-    return (lay, wp, H, *cached("last", (args, pr, wp, H.digest_bytes, prog.digest(), CIRCUIT, *([pf.roots] if final else [])), make))
+    return (lay, wp, H, *cached("last", (args, pr, wp, H.digest_bytes, whir.NONCE, prog.digest(), CIRCUIT, *([pf.roots] if final else [])), make))
 
 
-def proved(args, blowup: int = 8) -> dict:
+def proved(args, blowup: int = None) -> dict:
     """ZisK's proof through both steps and the verifier's own script, run by the node inside the transaction that
     spends it, on the varops that transaction funds."""
     big = big_step(args)[-1]
@@ -370,7 +375,7 @@ def proved(args, blowup: int = 8) -> dict:
     r = run(script, wit)
     assert r["ok"], r["error"]
     own = sum(big[k] for k in ("commit stage 1", "commit stage 2", "zerocheck", "batching", "open"))
-    out = dict(label=f"{args[0]} bits, blowup 2^{args[1]} then 2^{blowup}", rows=lay.used, big=big, big_own=round(own, 1),
+    out = dict(label=f"{args[0]} bits, blowup 2^{args[1]} then 2^{wp.log_blowup}", rows=lay.used, big=big, big_own=round(own, 1),
                last=last, **spend(script, wit, r["varops"]))
     bad = {name: (cs2, changed) for name, cs2, changed in argument.invalid(lay, cs, proof)}
     for name, change in whir.mutations(wp).items():
@@ -398,17 +403,18 @@ if __name__ == "__main__":
     from multiprocessing import Pool
     sys.setrecursionlimit(100_000)
     t0 = time.time()
-    lower = [(*case, int(b)) for b in sys.argv[1:] for case in REAL[::2]]      # measure.py 6 7: the last proof at
-    for *case, blowup in lower:                                                # blowup 2^6 and 2^7, for the prover
+    jobs = int(os.environ.get("JOBS", 1))           # builds at a time; each may use several cores
+    lower = [(*case, int(b)) for b in sys.argv[1:] for case in REAL[::2]]      # measure.py 8 10: the last proof at
+    for *case, blowup in lower:                                                # blowup 2^8 and 2^10, for the prover
         last_step(tuple(case), blowup)
-    with Pool(6) as pool:
+    with Pool(jobs) as pool:
         pool.map(prebuild, lower)
     if lower:
         sys.exit([proved(tuple(case), blowup) for *case, blowup in lower] and None)
     for case in REAL:                                # one at a time: each takes every core
         last_step(case)
-    with Pool(6) as pool:                            # the builds, a few minutes each unless cached
-        pool.map(prebuild, [(True,), (False,)] + [(*case, 8) for case in REAL])
+    with Pool(jobs) as pool:                         # the builds, a few minutes each unless cached
+        pool.map(prebuild, [(True,), (False,)] + [(*case, None) for case in REAL])
     small()
     lay, _, _, wp, S, _ = small_case()
     arbitrary(lay, wp, S)

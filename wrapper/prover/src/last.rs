@@ -36,7 +36,7 @@ pub fn run(mut tr: Sha, pr: &Params, o: &HashMap<&str, &str>) {
     lap("commit", t0);
     let t0 = Instant::now();
     for i in 0..32 { tr.state[i] = u8::from_str_radix(&o["state"][2 * i..2 * i + 2], 16).unwrap(); }
-    tr.absorb_top(&tree.top(pr.cap(0)));
+    tr.absorb_root(&tree.root());
     let tau: Vec<E> = (0..n).map(|_| tr.ext()).collect();
     let lam = tr.ext();
     let data = zc::rows(&evals, &[&values, &public], rows);

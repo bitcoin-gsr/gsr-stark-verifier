@@ -13,7 +13,9 @@ ZERO, ONE = (0, 0, 0), (1, 0, 0)
 
 
 def root(log_n: int) -> int:
-    """A root of unity of order 2^log_n (7 generates the multiplicative group)."""
+    """A root of unity of order 2^log_n (7 generates the multiplicative group, whose order 2^32 (2^32 - 1) has
+    no larger power of 2)."""
+    assert log_n <= 32
     return pow(7, (P - 1) >> log_n, P)
 
 

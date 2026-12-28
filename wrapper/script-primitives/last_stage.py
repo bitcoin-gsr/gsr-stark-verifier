@@ -23,6 +23,13 @@ import whir_model as wm  # noqa: E402
 
 FIELD = wm.FIELDS["Goldilocks^3"]
 EXT = 3                 # base-field elements per challenge-field element
+# The last proof's opening by security: log2 blowup, folding, queries, grinding bits after each folding message,
+# and before each round's queries. The queries are the fewest that reach the bits at that blowup and grinding
+# (wrapper/security.py search): at 100 bits under the agreement bound that is machine checked, at 128 under
+# BCHKS25's. Each round grinds what lets it drop a query for the least work; RESULTS.md has the other trades of
+# prover time for bytes.
+LAST = {100: (12, (5, 4, 4, 3), (11, 9, 7, 6), 28, (35, 29, 34, 35)), 128: (12, (5, 4, 4, 3), (16, 12, 10, 9), 28, (33, 33, 34, 30))}
+DIGEST = {100: 25, 128: 32}     # bytes of the last proof's SHA-256 digests: 100 or 128 bits against collisions
 BIG = 26                # log2 cells of the big step: ZisK's last stage is 2^25.8 (wrapper.py)
 
 # ---- the big step's own argument, sized like ZisK's last stage (read from its key by hand, 2026-12-26):
@@ -134,12 +141,12 @@ def big_step(args):
     return best
 
 
-def last_design(h: int, lam: int, trees: int, grind: int, blowup: int = 8):
-    """(proof bytes, parameters) of the smallest opening at blowup 2^blowup."""
+def last_design(h: int, lam: int, trees: int, grind: int):
+    """(proof bytes, parameters) of the smallest opening at blowup 2^8."""
     digest = 26 if lam == 100 else 32
     best = None
     for k0, k in itertools.product((2, 3, 4, 5), (3, 4, 5)):
-        d = wm.design(FIELD, h, blowup, k0, k, lam, fold_pow=grind, query_pow=grind, w=trees)
+        d = wm.design(FIELD, h, 8, k0, k, lam, fold_pow=grind, query_pow=grind, w=trees)
         if d is None:
             continue
         proof = wm.proof_bytes(replace(d, w=1), digest, trees0=trees)["total"]

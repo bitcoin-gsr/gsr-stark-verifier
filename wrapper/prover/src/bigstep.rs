@@ -54,9 +54,9 @@ fn table(path: &str, air: &Air) -> Vec<u64> {
 struct Tr { mc: Machine, seeds: Vec<usize> }
 impl Transcript<[u64; 4]> for Tr {
     fn absorb(&mut self, elems: &[u64]) { for c in elems.chunks(3) { self.mc.put([c[0], c[1], c[2]]); } }
-    fn absorb_top(&mut self, top: &[[u64; 4]]) {
-        self.mc.put([top[0][0], top[0][1], top[0][2]]);
-        self.mc.put(lift(top[0][3]));
+    fn absorb_root(&mut self, root: &[u64; 4]) {
+        self.mc.put([root[0], root[1], root[2]]);
+        self.mc.put(lift(root[3]));
     }
     fn ext(&mut self) -> E { self.mc.challenge() }
     fn index(&mut self, round: usize, q: u32, bits: u32) -> usize { self.mc.index(self.seeds[round], q, bits) }
@@ -89,14 +89,14 @@ pub fn run(perm: Arc<Perm>, pr: &Params, o: &HashMap<&str, &str>) {
     let mut tables = vec![commit_table(o["const"])];
     lap("commit constants", t0);
     if o.contains_key("root-only") {
-        println!("root {}", tables[0].2.top(0)[0].map(|x| x.to_string()).join(" "));
+        println!("root {}", tables[0].2.root().map(|x| x.to_string()).join(" "));
         return;
     }
     let t0 = Instant::now();
     tables.push(commit_table(o["cm1"]));
     lap("commit stage 1", t0);
-    let root1 = tables[1].2.top(0);
-    tr.absorb_top(&root1);
+    let root1 = tables[1].2.root();
+    tr.absorb_root(&root1);
     let (alpha, gamma) = (tr.ext(), tr.ext());
     println!("challenges {} {} {} {} {} {}", alpha[0], alpha[1], alpha[2], gamma[0], gamma[1], gamma[2]);
     let mut line = String::new();
@@ -104,8 +104,8 @@ pub fn run(perm: Arc<Perm>, pr: &Params, o: &HashMap<&str, &str>) {
     let t0 = Instant::now();
     tables.push(commit_table(line.trim()));
     lap("commit stage 2", t0);
-    let root2 = tables[2].2.top(0);
-    tr.absorb_top(&root2);
+    let root2 = tables[2].2.root();
+    tr.absorb_root(&root2);
     let vc = tr.ext();
     let tau: Vec<E> = (0..air.n).map(|_| tr.ext()).collect();
 
@@ -185,7 +185,7 @@ pub fn run(perm: Arc<Perm>, pr: &Params, o: &HashMap<&str, &str>) {
     let times = crate::times(&times);
     std::fs::write(o["out"], format!(
         "{{\"roots\":[{},{}],\"zerocheck\":[{}],\"evals\":{},\"batching\":[{}],\"claims\":{},\"opening\":{},\"times\":{}}}",
-        h.show(&root1[0]), h.show(&root2[0]), zerocheck_msgs.join(","), list(&evals, |e| js(*e)), batching.join(","),
+        h.show(&root1), h.show(&root2), zerocheck_msgs.join(","), list(&evals, |e| js(*e)), batching.join(","),
         list(&claims, |e| js(*e)), opened.json, times)).unwrap();
     println!("done {}", times);
 }

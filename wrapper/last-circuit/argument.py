@@ -210,9 +210,9 @@ def zerocheck(rows: list, tau: list, d: int, value, send) -> tuple:
 
 
 def small_params(lay: Layout) -> tuple:
-    """(parameters, hash) for a quick proof of a small layout, with Merkle caps and grinding as the real ones have."""
-    return whir.Params(m=lay.n + clog2(lay.ncols), log_blowup=1, ks=(4, 4, 4), queries=(6, 5, 4), caps=(2, 1, 0),
-                       fold_pow=4, query_pow=6), whir.Sha(26)
+    """(parameters, hash) for a quick proof of a small layout, with multiproofs and grinding as the real ones have."""
+    return whir.Params(m=lay.n + clog2(lay.ncols), log_blowup=1, ks=(4, 4, 4), queries=(6, 5, 4), fold_pow=4,
+                       query_pow=6, multi=True), whir.Sha(26)
 
 
 def prove(lay: Layout, trace: list, cs: Consts, wp: whir.Params, H, shifted: list = None, cheat: str = "") -> dict:
@@ -223,7 +223,7 @@ def prove(lay: Layout, trace: list, cs: Consts, wp: whir.Params, H, shifted: lis
     table = public(lay, cs).table()
     coeffs = whir.coeff_table([trace[r][col] if col < nc else 0 for col in range(1 << c) for r in range(1 << n)])
     tree = whir.commit(H, coeffs, wp, 0)
-    tr = start(H, lay, cs, tree.top(wp.cap(0)))
+    tr = start(H, lay, cs, tree.root)
     tau = [tr.ext() for _ in range(n)]
     lam = tr.ext()
 
@@ -295,7 +295,7 @@ def invalid(lay: Layout, cs: Consts, proof: dict):
     flat_ = cs.flat(lay)
     for name, k in (("a public value", 0), ("the last public value", lay.npub - 1), ("a challenge of the big step", len(flat_) - 20),
                     ("the last constant", len(flat_) - 1)):
-        yield name, Consts.unflat(lay, flat_[:k] + [(flat_[k] + 1) % P] + flat_[k + 1:]), proof
+        yield name, Consts.unflat(lay, flat_[:k] + [flat_[k] ^ 1] + flat_[k + 1:]), proof     # a 32-bit word stays one
 
 
 def size(lay: Layout, cs: Consts, proof: dict, H) -> dict:

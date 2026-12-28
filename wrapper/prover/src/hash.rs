@@ -12,7 +12,7 @@ pub trait Suite: Sync + Send + Clone {
 /// The prover's side of a transcript; D: a Merkle digest.
 pub trait Transcript<D> {
     fn absorb(&mut self, elems: &[u64]);
-    fn absorb_top(&mut self, top: &[D]);
+    fn absorb_root(&mut self, root: &D);
     fn ext(&mut self) -> E;
     fn index(&mut self, round: usize, q: u32, bits: u32) -> usize;
     /// Finds a nonce and absorbs it.
@@ -52,10 +52,7 @@ impl Suite for Sha {
 }
 impl Transcript<[u8; 32]> for Sha {
     fn absorb(&mut self, elems: &[u64]) { self.state = sha(&[&self.state, bytes(elems)]); }
-    fn absorb_top(&mut self, top: &[[u8; 32]]) {
-        let joined: Vec<u8> = top.iter().flat_map(|d| d[..self.digest].to_vec()).collect();
-        self.state = sha(&[&self.state, &joined]);
-    }
+    fn absorb_root(&mut self, root: &[u8; 32]) { self.state = sha(&[&self.state, &root[..self.digest]]); }
     fn ext(&mut self) -> E {
         self.state = sha(&[&self.state]);
         let mut out = ZERO;
@@ -73,10 +70,13 @@ impl Transcript<[u8; 32]> for Sha {
     fn grind(&mut self, bits: u32) -> String {
         use rayon::prelude::*;
         let base = self.state;
-        let ok = |n: &u64| u64::from_le_bytes(sha(&[&base, &n.to_le_bytes()])[..8].try_into().unwrap()) >> (64 - bits) == 0;
-        let n = (0u64..).find_map(|b| (b << 16..(b + 1) << 16).into_par_iter().find_first(ok)).unwrap();     // every core in one stretch
-        self.state = sha(&[&base, &n.to_le_bytes()]);
-        format!("\"{}\"", hex(&n.to_le_bytes()))
+        const NONCE: usize = 5;                     // bytes, as whir.NONCE
+        assert!((1..=36).contains(&bits));
+        let ok = |n: &u64| u64::from_le_bytes(sha(&[&base, &n.to_le_bytes()[..NONCE]])[..8].try_into().unwrap()) >> (64 - bits) == 0;
+        let n = (0u64..1 << (8 * NONCE - 16)).find_map(|b| (b << 16..(b + 1) << 16).into_par_iter().find_first(ok))
+            .expect("no nonce");                    // every core in one stretch
+        self.state = sha(&[&base, &n.to_le_bytes()[..NONCE]]);
+        format!("\"{}\"", hex(&n.to_le_bytes()[..NONCE]))
     }
 }
 

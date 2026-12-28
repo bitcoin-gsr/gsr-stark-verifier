@@ -121,7 +121,7 @@ class Whir:
     ms: tuple                      # multiplicity per round (None = unique decoding)
     w: int = 1                     # stacked width (columns per leaf row)
     fold_pow: int = 20
-    query_pow: int = 20
+    query_pow: int | tuple = 20    # one for every round, or each round's
     mu_pow: int = 20
     ood_samples: int = 1
 
@@ -132,6 +132,9 @@ class Whir:
             out.append(dict(i=i, d=d, r=r, k=k, depth=d + r - k, q=self.queries[i], m=self.ms[i]))
             d, r = d - k, r + (k - 1)
         return out, d   # d = log2 final polynomial length
+
+    def qpow(self, i: int) -> int:
+        return self.query_pow[i] if isinstance(self.query_pow, tuple) else self.query_pow
 
     def security(self) -> dict:
         F = self.field.F
@@ -152,7 +155,7 @@ class Whir:
             d_post = rd["d"] - rd["k"]
             m_next = rs[j + 1]["m"] if j + 1 < len(rs) else rd["m"]
             L_next = prox_gap(F, d_post, rd["r"] + rd["k"] - 1, 2, m_next)[1]
-            qb = -rd["q"] * math.log2(agreement(rd["r"], rd["m"])) + pow_bits(self.query_pow)
+            qb = -rd["q"] * math.log2(agreement(rd["r"], rd["m"])) + pow_bits(self.qpow(j))
             query_min = min(query_min, qb)
             gamma = F - math.log2(rd["q"] + self.ood_samples) - L_next
             shift.append(combine(qb, gamma))
@@ -200,7 +203,7 @@ def proof_bytes(wh: Whir, digest: int, multiproof: bool = False, trees0: int = 1
     out["sumcheck"] = 2 * n_w * e                        # two challenge-field elements per sumcheck round
     out["ood"] = (len(rs) - 1) * wh.ood_samples * e
     out["final"] = 2 ** d_final * e
-    out["pow"] = 8 * ((n_w if wh.fold_pow else 0) + (len(rs) if wh.query_pow else 0) + (1 if wh.w > 1 and wh.mu_pow else 0))
+    out["pow"] = 8 * ((n_w if wh.fold_pow else 0) + sum(1 for i in range(len(rs)) if wh.qpow(i)) + (1 if wh.w > 1 and wh.mu_pow else 0))
     out["items"] += 6
     out["prefix"] += 12
     out["total"] = sum(v for k, v in out.items() if k not in ("items",))

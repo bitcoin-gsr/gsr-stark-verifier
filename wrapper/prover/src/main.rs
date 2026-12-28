@@ -1,6 +1,6 @@
 //! Fast provers for the two steps of the ZisK wrapper. Their proofs are those of the Python provers, byte for byte.
 //!
-//!   prover last --digest 26 --m .. --blowup .. --ks .. --queries .. [--caps ..] [--fold-pow 20] [--query-pow 20]
+//!   prover last --digest 26 --m .. --blowup .. --ks .. --queries .. [--fold-pow 20] [--query-pow 20,18,..]
 //!               --prog file --trace file --pub file --state hex --out proof.json
 //!       wrapper/last-circuit/argument.py's prove, from the transcript state after the constants. The parameters are
 //!       the opening's.
@@ -40,7 +40,7 @@ fn main() {
     let num = |k: &str, d: u32| o.get(k).map(|v| v.parse().unwrap()).unwrap_or(d);
     let nums = |k: &str| -> Vec<u32> { o.get(k).map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or_default() };
     let pr = Params { m: num("m", 0), log_blowup: num("blowup", 1), ks: nums("ks"), queries: nums("queries"), ood: num("ood", 1),
-                      caps: nums("caps"), fold_pow: num("fold-pow", 0), query_pow: num("query-pow", 0) };
+                      fold_pow: num("fold-pow", 0), query_pow: nums("query-pow") };
     assert!(pr.ks.len() == pr.queries.len() && pr.ks.iter().sum::<u32>() <= pr.m);
     match args[1].as_str() {
         "last" => last::run(Sha::new(num("digest", 32) as usize), &pr, &o),

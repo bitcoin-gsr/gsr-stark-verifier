@@ -26,23 +26,22 @@ def perm_file() -> Path:
 def args(H, pr: whir.Params) -> list:
     out = ["--m", pr.m, "--blowup", pr.log_blowup,
            "--ks", ",".join(map(str, pr.ks)), "--queries", ",".join(map(str, pr.queries)), "--ood", pr.ood,
-           "--fold-pow", pr.fold_pow, "--query-pow", pr.query_pow]
-    if pr.caps:
-        out += ["--caps", ",".join(map(str, pr.caps))]
+           "--fold-pow", pr.fold_pow, "--query-pow", ",".join(str(pr.qpow(i)) for i in range(pr.rounds))]
     out += ["--digest", H.digest_bytes] if H.name == "sha256" else ["--perm", perm_file()]
     return [str(x) for x in out]
 
 
-def proof(H, d: dict) -> whir.Proof:
-    """A proof from the prover's JSON."""
+def proof(H, d: dict, pr: whir.Params = None) -> whir.Proof:
+    """A proof from the prover's JSON: its paths as a multiproof where pr asks for one."""
     sha = H.name == "sha256"
     def digest(x): return bytes.fromhex(x) if sha else tuple(x)
     def ext(x): return tuple(x)
     return whir.Proof(
-        roots=[b"".join(map(digest, top)) if sha else digest(top[0]) for top in d["roots"]],
+        roots=[digest(r) for r in d["roots"]],
         sumcheck=[[(ext(c0), ext(c2)) for c0, c2 in r] for r in d["sumcheck"]],
         ood=[[ext(e) for e in r] for r in d["ood"]], leaves=d["leaves"],
-        paths=[[[digest(x) for x in path] for path in r] for r in d["paths"]],
+        paths=[whir.round_paths(pr, i, js, ps) if pr else ps for i, (js, ps) in
+               enumerate(zip(d["indices"], [[[digest(x) for x in path] for path in r] for r in d["paths"]]))],
         final_coeffs=[ext(e) for e in d["final_coeffs"]],
         final_sumcheck=[(ext(c0), ext(c2)) for c0, c2 in d["final_sumcheck"]],
         fold_nonces=[[bytes.fromhex(n) for n in r] for r in d["fold_nonces"]], nonces=[bytes.fromhex(n) for n in d["nonces"]],
@@ -158,5 +157,5 @@ def prove_last(lay, trace: list, cs, wp: whir.Params, H, tmp: Path) -> tuple:
                     "--pub", str(tmp / "pub.bin"), "--state", tr.state.hex(), "--out", str(tmp / "last.json")], check=True)
     d = json.loads((tmp / "last.json").read_text())
     return dict(sumcheck=[[tuple(c) for c in msg] for msg in d["sumcheck"]], cells=[tuple(e) for e in d["cells"]],
-                next=[tuple(e) for e in d["next"]], opening=proof(H, d["opening"])), d["times"]
+                next=[tuple(e) for e in d["next"]], opening=proof(H, d["opening"], wp)), d["times"]
 

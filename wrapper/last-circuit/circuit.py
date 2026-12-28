@@ -80,7 +80,7 @@ class Layout:
         """pr: the big step's opening; prog: its verifier's program, which names the constants' commitment
         (round 0's first tree). extra_rows: rows the trace must also hold, for sizing."""
         R = pr.rounds
-        assert pr.ood == 1 and min(pr.ks) >= 2 and R >= 2 and not (pr.caps or pr.fold_pow or pr.query_pow)
+        assert pr.ood == 1 and min(pr.ks) >= 2 and R >= 2 and not (pr.fold_pow or pr.query_pow or pr.multi)
         self.pr, self.prog, self.digest = pr, prog, prog.digest()
         self.vk = tuple(prog.rows[prog.names[f"vk{t}"] - 1].imm for t in range(4))
         self.nV, self.nT = len(prog.rows), len(prog.rows) // 4

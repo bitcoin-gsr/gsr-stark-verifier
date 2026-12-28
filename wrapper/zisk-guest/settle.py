@@ -160,7 +160,7 @@ def prove():
     times["two steps"] = round(time.time() - t0, 1)
     out = b"".join(w.to_bytes(4, "little") for w in cs.publics[4:12])
     assert cs.publics[:4] == st["key"] and out == pi and not any(cs.publics[12:]), "the proof is not of this batch"
-    items = measure.stack(summary, {**scriptgen.witness(lay, cs, proof, wp), "jd": b""})[:-1]
+    items = measure.stack(summary, {**scriptgen.witness(lay, cs, proof, wp, slot=(st["key"], 32)), "jd": b""})[:-1]
     (BUILD / "items.pkl").write_bytes(pickle.dumps(items))
     (BUILD / "proving.json").write_text(json.dumps({**times, "last": last}))
     print(json.dumps({"pi": pi.hex(), "proof_items": len(items), "proof_bytes": sum(map(len, items)), **times}))

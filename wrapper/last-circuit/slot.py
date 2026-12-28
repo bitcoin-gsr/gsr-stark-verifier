@@ -16,23 +16,24 @@ from pathlib import Path
 import measure
 import scriptgen
 from circuit import Consts
+from scriptgen import KEY, OUT
 
 ROLLUP = Path(__file__).resolve().parents[3] / "gsr-rollup/rollup"       # a checkout of gsr-rollup beside this repository
 CASE = measure.REAL[0]
 
 
 def output(cs: Consts, nbytes: int) -> bytes:
-    return b"".join((w & 0xffffffff).to_bytes(4, "little") for w in cs.publics[4:4 + nbytes // 4])
+    return b"".join((w & 0xffffffff).to_bytes(4, "little") for w in cs.publics[KEY:KEY + nbytes // 4])
 
 
 def alone(nbytes: int = 36) -> None:
     sys.path.insert(0, str(ROLLUP.parent / "gsr-bridge"))
     from gsrlib.script_builder import split_decls, push_bytes
     lay, wp, H, cs, proof, _ = measure.last_step(CASE)
-    out = output(cs, nbytes)
-    script, summary = measure.build(lay, wp, H, True, (cs.publics[:4], nbytes))
+    out, slot = output(cs, nbytes), (cs.publics[:KEY], nbytes)
+    script, summary = measure.build(lay, wp, H, True, slot)
 
-    def items(cs2, jd): return measure.stack(summary, {**scriptgen.witness(lay, cs2, proof, wp), "jd": jd})
+    def items(cs2, jd): return measure.stack(summary, {**scriptgen.witness(lay, cs2, proof, wp, slot=slot), "jd": jd})
     wit = items(cs, hashlib.sha256(out).digest())
     r = measure.run(script, wit)
     assert r["ok"], r["error"]
@@ -43,21 +44,28 @@ def alone(nbytes: int = 36) -> None:
     def public(i, v):
         flat = cs.flat(lay)
         return Consts.unflat(lay, flat[:i] + [v] + flat[i + 1:])
-    bad = {"another jd": (cs, hashlib.sha256(out + b"x").digest())}
-    for name, i, v in (("another output word, with its own jd", 4, cs.publics[4] + 1),
-                       ("another program key", 0, cs.publics[0] + 1), ("an output word above 32 bits", 5, 1 << 32),
-                       ("a nonzero word after the output", 4 + nbytes // 4, 1), ("a nonzero last output word", 67, 1)):
-        bad[name] = (public(i, v), hashlib.sha256(output(public(i, v), nbytes)).digest())
+    other = public(KEY, cs.publics[KEY] + 1)
+    bad = {"another jd": (cs, hashlib.sha256(out + b"x").digest()),
+           "another output word, with its own jd": (other, hashlib.sha256(output(other, nbytes)).digest())}
     for name, (cs2, jd) in bad.items():
         assert not measure.run(script, items(cs2, jd))["ok"], name
+    # what the script supplies itself, the witness cannot say otherwise: the key, the zero words, 4-byte words
+    unsaid = (("another program key", 0, cs.publics[0] + 1), ("an output word above 32 bits", KEY + 1, 1 << 32),
+              ("a nonzero word after the output", KEY + nbytes // 4, 1), ("a nonzero last output word", KEY + OUT - 1, 1))
+    for name, i, v in unsaid:
+        try:
+            scriptgen.witness(lay, public(i, v), proof, wp, slot=slot)
+        except AssertionError:
+            continue
+        raise AssertionError(name)
     # as covenants.build_settle splices it: the verifier's declarations, the leaf's own work, the verifier's main
     bodies, vmain = split_decls(script)
     decls, tail = script[:len(script) - len(vmain)], bytes([0xa8, 0x6b, 0x6c]) + vmain      # SHA256, to and from the altstack
     assert bodies and not split_decls(vmain)[0]
     assert measure.run(decls + push_bytes(out) + tail, wit[:-1])["ok"]
     assert not measure.run(decls + push_bytes(out[:-1] + bytes([out[-1] ^ 1])) + tail, wit[:-1])["ok"]
-    print(f"  refused: {', '.join(bad)}; spliced behind a leaf that computes jd ({len(bodies)} declarations first): "
-          "accepted, and refused for another output")
+    print(f"  refused: {', '.join(bad)}; not expressible: {', '.join(n for n, _, _ in unsaid)}; spliced behind a leaf "
+          f"that computes jd ({len(bodies)} declarations first): accepted, and refused for another output")
 
 
 def settlement() -> None:
@@ -85,11 +93,13 @@ def settlement() -> None:
         print(f"the rollup's empty settlement with the stand-in: {S.get_weight():,} WU, {run['varops']:,} varops")
         for case in measure.REAL[::2]:
             lay, wp, H, cs, proof, _ = measure.last_step(case)
-            for nbytes, stops in ((36, "EQUALVERIFY"), (32, "NUMEQUALVERIFY")):
-                vscript, summary = measure.build(lay, wp, H, True, (cs.publics[:4], nbytes))
-                items = measure.stack(summary, {**scriptgen.witness(lay, cs, proof, wp), "jd": b""})[:-1]
+            for nbytes in (36, 32):                  # the proof's output is 36 bytes; cut to 32 for the bridge's form
+                slot, flat = (cs.publics[:KEY], nbytes), cs.flat(lay)
+                cut = Consts.unflat(lay, [0 if KEY + nbytes // 4 <= i < KEY + OUT else w for i, w in enumerate(flat)])
+                vscript, summary = measure.build(lay, wp, H, True, slot)
+                items = measure.stack(summary, {**scriptgen.witness(lay, cut, proof, wp, slot=slot), "jd": b""})[:-1]
                 S, run = empty(vscript, items)
-                assert run.get("error") == stops, run        # 36: the output is not pi; 32: it is longer than pi
+                assert run.get("error") == "EQUALVERIFY", run        # the output is not pi
             print(f"  with the verifier at {case[0]} bits: {S.get_weight():,} WU, funding {run['budget']:,} varops. The "
                   "leaf runs to the comparison of the proof's output with pi and stops there")
     finally:

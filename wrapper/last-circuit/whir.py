@@ -1,7 +1,7 @@
 """WHIR opening over Goldilocks and its cubic extension, with a choice of hash.
 
-A port of gsr-script-wrap/whir_ref.py (one polynomial) in plain Python. Merkle caps and grinding are parameters
-of the Sha suite, off by default.
+A port of gsr-script-wrap/whir_ref.py (one polynomial) in plain Python. Merkle multiproofs and grinding are
+parameters of the Sha suite, off by default.
 The prover commits to a multilinear polynomial f in m variables, given by 2^m base-field monomial coefficients,
 and proves sum_x f(x) w(x) = claim for a weight polynomial w that the verifier can evaluate at one point.
 w = eq(r, .) makes this the evaluation f(r) = claim.
@@ -122,6 +122,9 @@ def _sha(b: bytes) -> bytes: return hashlib.sha256(b).digest()
 def _bytes(elems) -> bytes: return b"".join(x.to_bytes(8, "little") for x in elems)
 
 
+NONCE = 5                # bytes of a proof-of-work nonce: 2^40 tries, enough for 36 bits but with a chance of e^-16
+
+
 class ShaTranscript:
     """state <- SHA256(state || data) to absorb, state <- SHA256(state) to squeeze. A challenge coefficient is
     ten bytes of the state mod p: no residue is more than 1 + 2^-16 times as likely as another."""
@@ -147,10 +150,11 @@ class ShaTranscript:
     def grind(self, bits: int, short: bool = False) -> bytes:
         """short: a nonce that misses by exactly one bit, for the tests."""
         base, n = self.state, 0
-        while int.from_bytes(_sha(base + n.to_bytes(8, "little"))[:8], "little") >> (64 - bits) != short:
+        assert bits <= 36
+        while int.from_bytes(_sha(base + n.to_bytes(NONCE, "little"))[:8], "little") >> (64 - bits) != short:
             n += 1
-        self.absorb_digest(n.to_bytes(8, "little"))
-        return n.to_bytes(8, "little")
+        self.absorb_digest(n.to_bytes(NONCE, "little"))
+        return n.to_bytes(NONCE, "little")
 
 
 @dataclass(frozen=True)
@@ -171,26 +175,30 @@ class Params:
     ks: tuple                         # folding factor of each round; one committed oracle per round
     queries: tuple
     ood: int = 1                      # out-of-domain samples per non-final round
-    caps: tuple = ()                  # log2 of each round's Merkle cap: its nodes are the commitment (default 0)
     fold_pow: int = 0                 # grinding bits after each sumcheck message of a folding round
-    query_pow: int = 0                # grinding bits before each round's queries
+    query_pow: int | tuple = 0        # grinding bits before each round's queries: one for all, or each round's
+    multi: bool = False               # each round's paths: their top levels (top) as one multiproof (multi_open)
 
-    def cap(self, i): return self.caps[i] if self.caps else 0
+    def __post_init__(self):
+        assert not isinstance(self.query_pow, tuple) or len(self.query_pow) == len(self.ks) and all(self.query_pow)
+    def qpow(self, i): return self.query_pow[i] if isinstance(self.query_pow, tuple) else self.query_pow
     @property
     def rounds(self): return len(self.ks)
     @property
     def m_final(self): return self.m - sum(self.ks)
     def depth(self, i): return self.m + self.log_blowup - i - self.ks[i]
+    def top(self, i): return top_levels(self.depth(i), self.queries[i]) if self.multi else 0
     def vars_after(self, i): return self.m - sum(self.ks[:i + 1])
 
 
 @dataclass
 class Proof:
-    roots: list = field(default_factory=list)            # per round: the root, or the cap's digests joined
+    roots: list = field(default_factory=list)            # per round
     sumcheck: list = field(default_factory=list)         # per round: k pairs (c0, c2)
     ood: list = field(default_factory=list)              # per non-final round: `ood` answers
     leaves: list = field(default_factory=list)           # per round, per query: the leaf's base elements
-    paths: list = field(default_factory=list)            # per round, per query: sibling digests, leaf upward
+    paths: list = field(default_factory=list)            # per round, per query: sibling digests, leaf upward,
+    #                                                      below the top levels; then the top levels' multiproof
     final_coeffs: list = field(default_factory=list)
     final_sumcheck: list = field(default_factory=list)
     fold_nonces: list = field(default_factory=list)      # per round: one per sumcheck message (if fold_pow)
@@ -203,9 +211,8 @@ class Proof:
                + 2 * len(self.final_sumcheck))
         leaves = sum(len(l) for r in self.leaves for l in r) + sum(len(l) for q in self.more_leaves for l in q)
         digests = sum(len(p) for r in self.paths for p in r) + sum(len(p) for q in self.more_paths for p in q)
-        roots = sum(len(r) if isinstance(r, bytes) else digest_bytes for r in self.roots)
         nonces = len(self.nonces) + sum(len(n) for n in self.fold_nonces)
-        return 24 * ext + 8 * leaves + digest_bytes * digests + roots + 8 * nonces
+        return 24 * ext + 8 * leaves + digest_bytes * (digests + len(self.roots)) + NONCE * nonces
 
 
 class Tree:
@@ -217,25 +224,78 @@ class Tree:
             self.layers.append([H.node(l[i], l[i + 1]) for i in range(0, len(l), 2)])
         self.root = self.layers[-1][0]
 
-    def top(self, cap: int):
-        """The commitment: the root, or the 2^cap nodes of that level joined."""
-        return b"".join(self.layers[-1 - cap]) if cap else self.root
-
-    def path(self, j: int, cap: int = 0) -> list:
+    def path(self, j: int) -> list:
         out = []
-        for layer in self.layers[:len(self.layers) - 1 - cap]:
+        for layer in self.layers[:-1]:
             out.append(layer[j ^ 1])
             j >>= 1
         return out
 
 
-def merkle_ok(H, leaf: list, j: int, path: list, top) -> bool:
-    """The leaf and its path lead to the root, or to their node of the cap."""
-    h = H.leaf(leaf)
+def top_levels(depth: int, queries: int) -> int:
+    """The levels that a round's multiproof covers: below them the queries' paths rarely meet."""
+    return min(depth, 2 * queries.bit_length() + 3)
+
+
+def multi_levels(js: list, depth: int, sibling, join) -> list:
+    """The queries' nodes level by level, as a multiproof's verifier finds them: the indices in order, each
+    node joined to the next where that is its sibling, else to sibling(level, index of the node wanted). Equal
+    indices stay apart, each with its own path. join(left, right) -> the parent; nodes are (index, value)."""
+    nodes = sorted(js, key=lambda e: e[0])
+    for lv in range(depth):
+        up, t = [], 0
+        while t < len(nodes):
+            (j, h), nxt = nodes[t], nodes[t + 1] if t + 1 < len(nodes) else None
+            if j % 2 == 0 and nxt and nxt[0] == j + 1:
+                up.append((j >> 1, join(h, nxt[1])))
+                t += 2
+            else:
+                sib = sibling(lv, j ^ 1)
+                up.append((j >> 1, join(sib, h) if j & 1 else join(h, sib)))
+                t += 1
+        nodes = up
+    return nodes
+
+
+def multi_open(js: list, paths: list, depth: int) -> list:
+    """The queries' paths as one multiproof: the siblings that multi_levels asks for, in its order."""
+    known, out = {}, []
+    for j, path in zip(js, paths):
+        for lv, d in enumerate(path):
+            known[lv, (j >> lv) ^ 1] = d
+    multi_levels([(j, None) for j in js], depth, lambda lv, k: out.append(known[lv, k]), lambda *_: None)
+    return out
+
+
+def multi_ok(H, js: list, nodes: list, digests: list, root, depth: int) -> bool:
+    """The nodes at the indices lead to the root, with every digest of the multiproof and no more."""
+    rest = list(reversed(digests))
+    try:
+        top = multi_levels(list(zip(js, nodes)), depth, lambda lv, k: rest.pop(), H.node)
+    except IndexError:                                  # too few digests
+        return False
+    return not rest and all(h == root for _, h in top)
+
+
+def round_paths(pr: Params, i: int, js: list, paths: list) -> list:
+    """A round's paths as the proof holds them: with Params.multi each below the top levels, then their multiproof."""
+    if not pr.multi:
+        return paths
+    low = pr.depth(i) - pr.top(i)
+    return [p[:low] for p in paths] + [multi_open([j >> low for j in js], [p[low:] for p in paths], pr.top(i))]
+
+
+def climb(H, h, j: int, path: list):
+    """The node that h at index j and the siblings of its path lead to."""
     for sib in path:
         h = H.node(sib, h) if j & 1 else H.node(h, sib)
         j >>= 1
-    return h == (top[len(h) * j:len(h) * (j + 1)] if isinstance(top, bytes) else top)
+    return h
+
+
+def merkle_ok(H, leaf: list, j: int, path: list, root) -> bool:
+    """The leaf and its path lead to the root."""
+    return climb(H, H.leaf(leaf), j, path) == root
 
 
 def commit(H, c: list, pr: Params, i: int) -> Tree:
@@ -260,7 +320,7 @@ def open_prove(H, tr, pr: Params, coeffs: list, W: list, tree: Tree, cheat: str 
     """coeffs: the committed polynomial, tree: its commitment (absorbed by the caller), W: the weight's values
     on the hypercube. cheat: "fold" commits to a wrong folded oracle, "final" sends a wrong final polynomial,
     "final fold" one that only its own check catches, "work" and "fold work" a nonce one bit short."""
-    pf = Proof(roots=[tree.top(pr.cap(0))])
+    pf = Proof(roots=[tree.root])
     C = [lift(c) for c in coeffs]
     F = list(zip(*[eval_table([c[t] for c in C]) for t in range(3)]))
 
@@ -298,17 +358,17 @@ def open_prove(H, tr, pr: Params, coeffs: list, W: list, tree: Tree, cheat: str 
             if cheat == "fold":
                 C[1] = e_add(C[1], ONE)
             nxt = commit(H, C, pr, i + 1)
-            pf.roots.append(nxt.top(pr.cap(i + 1)))
+            pf.roots.append(nxt.root)
             tr.absorb_digest(pf.roots[-1])
             z0s = [tr.ext() for _ in range(pr.ood)]
             pf.ood.append([fold(C, pow_point(z0, n_vars)) for z0 in z0s])
             tr.absorb(flat(pf.ood[-1]))
         if pr.query_pow:
-            pf.nonces.append(tr.grind(pr.query_pow, cheat == "work" and final))
+            pf.nonces.append(tr.grind(pr.qpow(i), cheat == "work" and final))
         omega = root(pr.depth(i))
         js = [tr.index(q, pr.depth(i)) for q in range(pr.queries[i])]
         pf.leaves.append([tree.leaves[j] for j in js])
-        pf.paths.append([tree.path(j, pr.cap(i)) for j in js])
+        pf.paths.append(round_paths(pr, i, js, [tree.path(j) for j in js]))
         if not final:
             gamma = tr.ext()
             g = ONE
@@ -326,7 +386,7 @@ def prove(H, coeffs: list, pr: Params, cheat: str = "") -> tuple:
     assert len(coeffs) == 1 << pr.m and pr.m_final >= 0
     tr = H.Transcript()
     tree = commit(H, coeffs, pr, 0)
-    tr.absorb_digest(tree.top(pr.cap(0)))
+    tr.absorb_digest(tree.root)
     r = [tr.ext() for _ in range(pr.m)][::-1]
     W = eq_table(r)
     sigma = ZERO
@@ -351,11 +411,12 @@ def check_shape(H, pf: Proof, pr: Params, more: int = 0) -> None:
     """more: the number of polynomials after the first."""
     R = pr.rounds
     sha = H.name == "sha256"
-    def nonce(x): return isinstance(x, bytes) and len(x) == 8
-    digest = (lambda d, count=1: isinstance(d, bytes) and len(d) == H.digest_bytes * count) if sha else \
-             (lambda d, count=1: isinstance(d, tuple) and len(d) == 4 and all(0 <= x < P for x in d))
-    assert sha or not (pr.caps or pr.fold_pow or pr.query_pow)
-    ok = (len(pf.roots) == R and all(digest(d, 1 << pr.cap(i)) for i, d in enumerate(pf.roots))
+    def nonce(x): return isinstance(x, bytes) and len(x) == NONCE
+    digest = (lambda d: isinstance(d, bytes) and len(d) == H.digest_bytes) if sha else \
+             (lambda d: isinstance(d, tuple) and len(d) == 4 and all(0 <= x < P for x in d))
+    assert sha or not (pr.fold_pow or pr.query_pow or pr.multi)
+    assert not (more and pr.multi)
+    ok = (len(pf.roots) == R and all(map(digest, pf.roots))
           and (len(pf.fold_nonces) == R and all(len(n) == pr.ks[i] and all(map(nonce, n))
                                                  for i, n in enumerate(pf.fold_nonces)) if pr.fold_pow
                else not any(pf.fold_nonces))
@@ -364,13 +425,14 @@ def check_shape(H, pf: Proof, pr: Params, more: int = 0) -> None:
           and all(len(msg) == 2 and exts(msg) for s in pf.sumcheck + [pf.final_sumcheck] for msg in s)
           and len(pf.ood) == R - 1 and all(len(o) == pr.ood and exts(o) for o in pf.ood)
           and len(pf.leaves) == len(pf.paths) == R
-          and all(len(pf.leaves[i]) == len(pf.paths[i]) == pr.queries[i] for i in range(R))
+          and all(len(pf.leaves[i]) == pr.queries[i] and len(pf.paths[i]) == pr.queries[i] + pr.multi for i in range(R))
           and all(len(l) == (1 if i == 0 else 3) << pr.ks[i] and all(0 <= x < P for x in l)
                   for i in range(R) for l in pf.leaves[i])
-          and all(len(p) == pr.depth(i) - pr.cap(i) and all(digest(d) for d in p) for i in range(R) for p in pf.paths[i])
+          and all(len(p) == pr.depth(i) - pr.top(i) for i in range(R) for p in pf.paths[i][:pr.queries[i]])
+          and all(digest(d) for i in range(R) for p in pf.paths[i] for d in p)
           and len(pf.more_leaves) == len(pf.more_paths) == (pr.queries[0] if more else 0)
           and all(len(ls) == len(ps) == more and all(len(l) == 1 << pr.ks[0] and all(0 <= x < P for x in l) for l in ls)
-                  and all(len(p) == pr.depth(0) - pr.cap(0) and all(digest(d) for d in p) for p in ps)
+                  and all(len(p) == pr.depth(0) and all(digest(d) for d in p) for p in ps)
                   for ls, ps in zip(pf.more_leaves, pf.more_paths))
           and len(pf.final_coeffs) == 1 << pr.m_final and exts(pf.final_coeffs)
           and len(pf.final_sumcheck) == pr.m_final)
@@ -418,19 +480,24 @@ def open_verify(H, tr, pr: Params, pf: Proof, claim: tuple, weight) -> View:
             tr.absorb_digest(pf.roots[i + 1])
             z0s = [tr.ext() for _ in range(pr.ood)]
             tr.absorb(flat(pf.ood[i]))
-        if pr.query_pow and not tr.pow_ok(pf.nonces[i], pr.query_pow):
+        if pr.query_pow and not tr.pow_ok(pf.nonces[i], pr.qpow(i)):
             v.errors.append("proof of work")
         v.caps.append(tuple(tr.s[4:]) if hasattr(tr, "s") else None)
         omega = root(pr.depth(i))
-        ys, zs = [], []
+        ys, zs, js, nodes, low = [], [], [], [], pr.depth(i) - pr.top(i)
         for q in range(pr.queries[i]):
             j = tr.index(q, pr.depth(i))
             leaf = pf.leaves[i][q]
-            if not merkle_ok(H, leaf, j, pf.paths[i][q], pf.roots[i]):
+            if pr.multi:
+                js.append(j >> low)
+                nodes.append(climb(H, H.leaf(leaf), j, pf.paths[i][q]))
+            elif not merkle_ok(H, leaf, j, pf.paths[i][q], pf.roots[i]):
                 v.errors.append("merkle")
             vals = [lift(x) for x in leaf] if i == 0 else [tuple(leaf[e::len(leaf) // 3]) for e in range(len(leaf) // 3)]
             ys.append(fold(vals, alphas))
             zs.append(lift(pow(omega, j, P)))
+        if pr.multi and not multi_ok(H, js, nodes, pf.paths[i][-1], pf.roots[i], pr.top(i)):
+            v.errors.append("merkle")
         if final:
             v.finals = [e_sub(horner(pf.final_coeffs, z), y) for y, z in zip(ys, zs)]
             if any(d != ZERO for d in v.finals):
@@ -486,7 +553,7 @@ def mutations(pr: Params) -> dict:
     muts = {
         "round-0 leaf": lambda b: b.leaves[0][1].__setitem__(2, (b.leaves[0][1][2] + 1) % P),
         "last-round leaf": lambda b: b.leaves[last][0].__setitem__(1, (b.leaves[last][0][1] + 1) % P),
-        "merkle path": lambda b: b.paths[0][0].__setitem__(1, other(b.paths[0][0][1])),
+        "merkle path": lambda b: (lambda p: p.__setitem__(1, other(p[1])))(b.paths[0][0] if len(b.paths[0][0]) > 1 else b.paths[0][-1]),
         "commitment": lambda b: b.roots.__setitem__(0, other(b.roots[0])),
         "final coefficient": lambda b: b.final_coeffs.__setitem__(1, bump(b.final_coeffs[1])),
         "sumcheck message": lambda b: b.sumcheck[last].__setitem__(0, (bump(b.sumcheck[last][0][0]), b.sumcheck[last][0][1])),
@@ -494,9 +561,13 @@ def mutations(pr: Params) -> dict:
     if pr.m_final:
         muts["final sumcheck"] = lambda b: b.final_sumcheck.__setitem__(0, (b.final_sumcheck[0][0], bump(b.final_sumcheck[0][1])))
     if pr.query_pow:
-        muts["nonce"] = lambda b: b.nonces.__setitem__(last, bytes(8) if b.nonces[last][0] else b"\1" + bytes(7))
+        muts["nonce"] = lambda b: b.nonces.__setitem__(last, bytes(NONCE) if b.nonces[last][0] else b"\1" + bytes(NONCE - 1))
     if pr.fold_pow:
-        muts["sumcheck nonce"] = lambda b: b.fold_nonces[0].__setitem__(0, bytes(8) if b.fold_nonces[0][0][0] else b"\1" + bytes(7))
+        muts["sumcheck nonce"] = lambda b: b.fold_nonces[0].__setitem__(0, bytes(NONCE) if b.fold_nonces[0][0][0] else b"\1" + bytes(NONCE - 1))
+    if pr.multi:
+        muts["multiproof short of a digest"] = lambda b: b.paths[last][-1].pop()
+        muts["multiproof with a digest more"] = lambda b: b.paths[last][-1].append(b.paths[last][-1][0])
+        muts["multiproof's last digest"] = lambda b: b.paths[last][-1].__setitem__(-1, other(b.paths[last][-1][-1]))
     if pr.rounds > 1:
         muts["ood answer"] = lambda b: b.ood[0].__setitem__(0, bump(b.ood[0][0]))
         muts["later commitment"] = lambda b: b.roots.__setitem__(1, other(b.roots[1]))
@@ -555,4 +626,5 @@ if __name__ == "__main__":
     selftest(Poseidon, TOY)
     selftest(Sha(), TOY)
     selftest(Sha(), Params(m=9, log_blowup=2, ks=(4, 3), queries=(5, 4), ood=2))
-    selftest(Sha(26), Params(m=10, log_blowup=2, ks=(3, 3, 2), queries=(4, 3, 3), caps=(2, 1, 0), fold_pow=4, query_pow=8))
+    selftest(Sha(26), Params(m=10, log_blowup=2, ks=(3, 3, 2), queries=(4, 3, 3), fold_pow=4, query_pow=8))
+    selftest(Sha(25), Params(m=10, log_blowup=2, ks=(3, 3, 2), queries=(3, 2, 2), fold_pow=4, query_pow=(8, 6, 7), multi=True))

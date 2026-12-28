@@ -430,17 +430,17 @@ def opening_kernels(wp, H) -> list:
     kmax = max(wp.ks)
     # lanes: a leaf's fold before its reduction, the final polynomial at a point, the claim between rounds
     assert 7 * (R3 << (64 + kmax)) <= SUBK[-1][1] and (1 << (128 + wp.m_final)) <= LIMIT
-    assert (3 * max(wp.queries) + 12) * R3 * P <= pk.EXT_PRODUCT and wp.ood == 1
+    assert (3 * max(wp.queries) + 12) * R3 * P <= pk.EXT_PRODUCT and wp.ood == 1 and wp.multi
     lines = []
     for name, grind in (("sstep", 0), ("sstepg", wp.fold_pow)):
         # one sumcheck step: the message (and its nonce) off a list, the challenge onto the point
         if name == "sstepg" and not grind:
             continue
         lines += [f"sub {name}(claim, st, pts, sc) -> claim2, st2, pts2, sc2:",
-                  f"    m sc2 = sc : {peel(48 + (8 if grind else 0))}",
+                  f"    m sc2 = sc : {peel(48 + (whir.NONCE if grind else 0))}",
                   "    sa = st m : 48 LEFT CAT SHA256"]
         if grind:
-            lines += ["    sn = sa m : 48 8 SUBSTR CAT SHA256", f"    = sn : 8 LEFT {64 - grind} RSHIFT 0 NUMEQUALVERIFY"]
+            lines += [f"    sn = sa m : 48 {whir.NONCE} SUBSTR CAT SHA256", f"    = sn : 8 LEFT {64 - grind} RSHIFT 0 NUMEQUALVERIFY"]
         lines += [f"    st2 = {'sn' if grind else 'sa'} : SHA256",
                   "    a = chal(st2)",
                   "    w0 = m : 24 LEFT",
@@ -459,7 +459,7 @@ def opening_kernels(wp, H) -> list:
         "sub mstep(more, cur, a) -> more2, cur2:",
         f"    e cur2 = cur : {peel(60)}",
         f"    more2 = more emul(e, a) : {PAD} CAT",
-        # a level of a Merkle path, and the query's point times the level's root of unity where its bit is set
+        *multi_kernels(wp, D, cut),
         "sub level(h, j, z, w, pa) -> h2, j2, z2, w2, pa2:",
         f"    sib pa2 = pa : {peel(D)}",
         "    bit = j : 2 MOD",
@@ -472,6 +472,7 @@ def opening_kernels(wp, H) -> list:
         "    z2 = zz",
         f"    h2 = l r : CAT SHA256{cut}",
         f"    w2 = w : DUP MUL {P} MOD",
+        # the query's point times the level's root of unity where the index's bit is set
         "sub zstep(j, z, w) -> j2, z2, w2:",
         "    bit = j : 2 MOD",
         "    j2 = j : 1 RSHIFT",
@@ -512,19 +513,77 @@ def opening_kernels(wp, H) -> list:
     return lines
 
 
+END = 0xffffffff                        # the multiproof's list ends in this index, above every query's
+
+
+def multi_kernels(wp, D: int, cut: str) -> list:
+    """whir.multi_levels in Script. A list holds entries of a 4-byte index and a node, sorted by index and ended
+    by END. minsert puts a query's node after the entries whose index is no larger; mlevel replaces the list by
+    the parents, pairing an entry with the next where that is its sibling and else taking the sibling from the
+    multiproof sb; mroot checks that every entry left is the root."""
+    Q, size = max(wp.queries), 4 + D
+    return [
+        "sub minsert(ml, j, h) -> ml2:",
+        "    n = : 0",
+        f"    repeat {Q}:",
+        "        nj = ml n : 4 SUBSTR",
+        "        c = nj j : LESSTHANOREQUAL",
+        "        if c:",
+        f"            n = n : {size} ADD",
+        "    pre = ml n : LEFT",
+        "    post = ml n : SWAP SIZE ROT SUB RIGHT",
+        "    e = h j : 1 32 LSHIFT ADD 4 LEFT SWAP CAT",
+        "    ml2 = pre e post : CAT CAT",
+        "sub mlevel(ml, sb) -> ml2, sb2:",
+        "    up = : 0",
+        "    rest = ml",
+        f"    repeat {Q}:",
+        f"        real = rest : 4 LEFT {END} LESSTHAN",
+        "        if real:",
+        f"            e rest = rest : {peel(size)}",
+        "            j = e : 4 LEFT",
+        f"            h = e : 4 {D} SUBSTR",
+        "            nj = rest : 4 LEFT",
+        "            pair = j nj : OVER 1 ADD NUMEQUAL SWAP 2 MOD NOT BOOLAND",
+        "            if pair:",                                 # the next entry is the sibling
+        f"                f rest = rest : {peel(size)}",
+        f"                p = h f : 4 {D} SUBSTR CAT SHA256{cut}",
+        "            else:",
+        f"                sib sb = sb : {peel(D)}",
+        "                l, r = h, sib",
+        "                odd = j : 2 MOD",
+        "                if odd:",
+        "                    l, r = r, l",
+        f"                p = l r : CAT SHA256{cut}",
+        "            up = up j p : SWAP 1 RSHIFT 1 32 LSHIFT ADD 4 LEFT SWAP CAT CAT",
+        f"    ml2 = up : 0x{END:08x} CAT",
+        "    sb2 = sb",
+        "    drop rest",
+        "fn mroot(ml, top):",
+        "    rest = ml",
+        f"    repeat {Q}:",
+        f"        real = rest : 4 LEFT {END} LESSTHAN",
+        "        if real:",
+        f"            e rest = rest : {peel(size)}",
+        f"            = e top : SWAP 4 {D} SUBSTR EQUALVERIFY",
+        "    drop rest",
+    ]
+
+
 def opening(L: list, wp, H, real: bool) -> list:
     """whir.open_verify up to its last check, on `claim` (lanes below 3 p), the state `st` and the commitment
     `top0`. Leaves the point `pts`, the claim, the final polynomial's fold `ff` and the weight's terms `ws`.
     Returns the inputs it reads."""
     D, R, m, mf = H.digest_bytes, wp.rounds, wp.m, wp.m_final
     cut = "" if D == 32 else f" {D} LEFT"
-    step = 48 + (8 if wp.fold_pow else 0)
+    step = 48 + (whir.NONCE if wp.fold_pow else 0)
     ins, start = [], 0
     L += ["pts = : 0"] + ([] if real else ["fd = : 0"])
     for i in range(R):
-        k, Q, depth, cap, final = wp.ks[i], wp.queries[i], wp.depth(i), wp.cap(i), i == R - 1
+        k, Q, depth, final = wp.ks[i], wp.queries[i], wp.depth(i), i == R - 1
+        top, low = wp.top(i), wp.depth(i) - wp.top(i)
         leafb, lanes = (8 if i == 0 else 24) << k, 1 if i == 0 else 3
-        ins += [f"sc{i}:{step * k}", f"lv{i}:{leafb * Q}", f"pa{i}:{(depth - cap) * D * Q}"]
+        ins += [f"sc{i}:{step * k}", f"lv{i}:{leafb * Q}"] + [f"pa{i}:{Q * low * D}"] * (low > 0) + [f"pm{i}"]  # paths below the top, its multiproof
         # the sumcheck, and the monomials of its challenges
         L += [f"= sc{i} : SIZE {step * k} NUMEQUALVERIFY DROP",
               f"sc = sc{i}",
@@ -545,36 +604,35 @@ def opening(L: list, wp, H, real: bool) -> list:
                   f"repeat {1 << mf}:", "    w, fw = peel24(fw)", "    c = spread(w)", "    rc(c)", f"    fc = fc c : {PAD} CAT",
                   "drop fw"]
         else:
-            ins += [f"top{i + 1}:{D << wp.cap(i + 1)}", f"ood{i}:24"]
-            L += [f"= top{i + 1} : SIZE {D << wp.cap(i + 1)} NUMEQUALVERIFY DROP",
+            ins += [f"top{i + 1}:{D}", f"ood{i}:24"]
+            L += [f"= top{i + 1} : SIZE {D} NUMEQUALVERIFY DROP",
                   f"st = st top{i + 1} : CAT SHA256 SHA256",
                   f"zo{i} = chal(st)",
                   f"= ood{i} : SIZE 24 NUMEQUALVERIFY DROP",
                   f"st = st ood{i} : CAT SHA256"]
         if wp.query_pow:
-            ins.append(f"qn{i}:8")
-            L += [f"= qn{i} : SIZE 8 NUMEQUALVERIFY DROP",
+            ins.append(f"qn{i}:{whir.NONCE}")
+            L += [f"= qn{i} : SIZE {whir.NONCE} NUMEQUALVERIFY DROP",
                   f"st = st qn{i} : CAT SHA256",
-                  f"= st : 8 LEFT {64 - wp.query_pow} RSHIFT 0 NUMEQUALVERIFY"]
+                  f"= st : 8 LEFT {64 - wp.qpow(i)} RSHIFT 0 NUMEQUALVERIFY"]
         if not final:
             L += ["sg = st : SHA256", f"gam{i} = chal(sg)", f"y0 = spread(ood{i})", "rc(y0)", f"g = gam{i} : 0 ADD",
                   "claim = claim emul(g, y0) : ADD", f"tq{i} = : 0"]
-        # the queries: index, leaf, Merkle path, point, fold
-        L += [f"= lv{i} : SIZE {leafb * Q} NUMEQUALVERIFY DROP",
-              f"= pa{i} : SIZE {(depth - cap) * D * Q} NUMEQUALVERIFY DROP",
-              f"lv = lv{i}", f"pa = pa{i}",
+        # the queries: index, leaf, its path below the top, its place in the multiproof's list, point, fold
+        below = [f"    path pa = pa : {peel(low * D)}",
+                 f"    repeat {low}:", "        h, j, z, w, path = level(h, j, z, w, path)", "    drop path"] if low else []
+        L += [f"= lv{i} : SIZE {leafb * Q} NUMEQUALVERIFY DROP"]
+        L += [f"= pa{i} : SIZE {Q * low * D} NUMEQUALVERIFY DROP", f"pa = pa{i}"] if low else []
+        L += [f"lv = lv{i}", f"ml = : 0x{END:08x}",
               f"for q in 0..{Q}:",
               f"    j = st q : 1 32 LSHIFT ADD 4 LEFT CAT SHA256 8 LEFT {1 << depth} MOD",
               f"    leaf lv = lv : {peel(leafb)}",
               f"    h = leaf : SHA256{cut}",
               "    z = : 1", f"    w = : {gl.root(depth)}",
-              f"    path pa = pa : {peel((depth - cap) * D)}",        # its own path: the levels then copy that, not all
-              f"    repeat {depth - cap}:", "        h, j, z, w, path = level(h, j, z, w, path)", "    drop path"]
-        if cap:
-            L += ["    cj = j", f"    repeat {cap}:", "        cj, z, w = zstep(cj, z, w)", "    drop cj", "    drop w",
-                  f"    = h top{i} j : {D} MUL {D} SUBSTR EQUALVERIFY"]
-        else:
-            L += ["    drop j", "    drop w", f"    = h top{i} : EQUALVERIFY"]
+              *below,
+              "    ml = minsert(ml, j, h)",
+              f"    repeat {top}:", "        j, z, w = zstep(j, z, w)",
+              "    drop j", "    drop w"]
         for lane in range(lanes):
             L += ["    acc = : 0", "    mm = mono : 0 CAT", f"    repeat {1 << k}:", "        acc, mm, leaf = lword(acc, mm, leaf)",
                   "    drop mm", f"    f{lane} = acc"]
@@ -588,7 +646,9 @@ def opening(L: list, wp, H, real: bool) -> list:
         else:
             L += ["    y = red(yu)", f"    g = emul(g, gam{i})", "    claim = claim emul(g, y) : ADD",
                   f"    tq{i} = tq{i} g z : 1 64 LSHIFT ADD 8 LEFT SWAP {PAD} SWAP CAT CAT"]
-        L += ["drop lv", "drop pa"] + ([] if final else ["drop g", "st = st : SHA256"])
+        L += ["drop lv"] + ["drop pa"] * (low > 0) + [f"pm = pm{i}", f"repeat {top}:", "    ml, pm = mlevel(ml, pm)", f"mroot(ml, top{i})",
+              "= pm : 0 EQUALVERIFY"]
+        L += [] if final else ["drop g", "st = st : SHA256"]
         start += k
     # the final sumcheck and the final polynomial at its point
     if mf:
@@ -638,20 +698,46 @@ def symbolic_consts(lay: Layout) -> Consts:
 INIT = hashlib.sha256(b"last-circuit/v0").digest()
 
 
-def slot_lines(vk: list, nbytes: int) -> list:
-    """ZisK's public values against a verifier slot's one input (gsr-bridge docs/INTERFACE.md): they are the
-    program's key (four words), then 64 output words of 32 bits. The program is the one with this key, jd is the
-    SHA-256 of its first nbytes output bytes, and every later output word is zero."""
-    assert nbytes % 4 == 0 and 0 < nbytes <= 256
-    nw = nbytes // 4
-    return [f"= consts : 32 LEFT 0x{b''.join(w.to_bytes(8, 'little') for w in vk).hex()} EQUALVERIFY",
-            f"pubw = consts : 32 {8 * nw} SUBSTR",
-            f"= pubw : 0x{(bytes(4) + b'\xff' * 4).hex() * nw} AND 0 NUMEQUALVERIFY",
-            *([f"= consts : {32 + 8 * nw} {8 * (64 - nw)} SUBSTR 0 NUMEQUALVERIFY"] if nw < 64 else []),
-            "pubm = pubw : 4 LEFT",
-            *[f"pubm = pubm pubw : {8 * k} 4 SUBSTR CAT" for k in range(1, nw)],
-            "drop pubw",
-            "= jd pubm : SHA256 EQUALVERIFY"]
+KEY, OUT = 4, 64            # ZisK's public values: the program's key (four words), then 64 output words of 32 bits
+
+
+def packs(lay: Layout) -> bool:
+    """Whether the public values are ZisK's: the witness then carries an output word in 4 bytes, not 8."""
+    return lay.npub == KEY + OUT
+
+
+def packed(lay: Layout, cs: Consts, slot: tuple = None) -> bytes:
+    """The constants as the witness carries them; const_lines makes the words again. With a slot, the output's
+    words and the constants after the public values only: the script supplies the key and the zero words."""
+    flat = cs.flat(lay)
+    if not packs(lay):
+        return words(flat)
+    key, out, rest = flat[:KEY], flat[KEY:KEY + OUT], flat[KEY + OUT:]
+    nw = slot[1] // 4 if slot else OUT
+    assert all(w < 1 << 32 for w in out) and not any(out[nw:]) and (slot is None or key == list(slot[0])), \
+        "not a statement this script takes"
+    return (b"" if slot else words(key)) + b"".join(w.to_bytes(4, "little") for w in out[:nw]) + words(rest)
+
+
+def const_lines(lay: Layout, NW: int, slot: tuple) -> tuple:
+    """(the witness item, the lines that make the constants' words from it). slot: (the program's key, its
+    output's length in bytes) for a verifier slot's script (gsr-bridge docs/INTERFACE.md): the program is the one
+    with this key, jd is the SHA-256 of its output, and every later output word is zero."""
+    if not packs(lay):
+        return f"consts:{8 * NW}", []
+    nw = slot[1] // 4 if slot else OUT
+    head, rest = 4 * nw + (0 if slot else 8 * KEY), 8 * (NW - KEY - OUT)
+    lines = [f"= cpk : SIZE {head + rest} NUMEQUALVERIFY DROP"]
+    if slot:
+        assert slot[1] % 4 == 0 and 0 < nw <= OUT
+        lines += [f"ow = cpk : {4 * nw} LEFT", "= jd ow : SHA256 EQUALVERIFY", f"consts = : 0x{words(slot[0]).hex()}"]
+    else:
+        lines += [f"consts = cpk : {8 * KEY} LEFT", f"ow = cpk : {8 * KEY} {4 * nw} SUBSTR"]
+    lines += [f"repeat {nw}:", f"    w ow = ow : {peel(4)}", "    consts = consts w : CAT 0x00000000 CAT", "drop ow"]
+    if nw < OUT:
+        z = 8 * (OUT - nw)
+        lines.append(f"consts = consts : 1 {8 * z} LSHIFT {z} LEFT CAT")
+    return f"cpk:{head + rest}", lines + [f"consts = consts cpk : {head} {rest} SUBSTR CAT"]
 
 
 def source(lay: Layout, wp, H, real: bool = True, slot: tuple = None) -> tuple:
@@ -659,8 +745,8 @@ def source(lay: Layout, wp, H, real: bool = True, slot: tuple = None) -> tuple:
     otherwise three of its checks compare with given values, to run the script on arbitrary data: the
     constraints' value against the zerocheck's claim, the final polynomial against the last leaves, and the
     opening's final check. slot: (the program's key, its output's length in bytes) makes the script a verifier
-    slot's: one more input on top, the SHA-256 of that output (slot_lines)."""
-    assert slot is None or (real and lay.npub == 68)
+    slot's: one more input on top, the SHA-256 of that output (const_lines)."""
+    assert slot is None or (real and packs(lay))
     n, at = lay.n, lay.at
     cbits = wp.m - n
     cur, nxt = argument.slots(lay)
@@ -697,18 +783,18 @@ def source(lay: Layout, wp, H, real: bool = True, slot: tuple = None) -> tuple:
     main = len(L)
     em = Emit(L)
     rcs = words([c for r in RC_FULL[:HALF_FULL] for c in r] + RC_PART + [c for r in RC_FULL[HALF_FULL:] for c in r])
-    top = H.digest_bytes << wp.cap(0)
-    L += ["out ok",
-          # every constant is a canonical word; the other lists are checked where they are read
-          f"= consts : SIZE {8 * NW} NUMEQUALVERIFY DROP",
-          f"= top0 : SIZE {top} NUMEQUALVERIFY DROP",
+    cin, made = const_lines(lay, NW, slot)
+    L += ["out ok", *made,
+          # every constant is a canonical word (const_lines makes them 8 bytes each); the other lists are checked
+          # where they are read
+          *[f"= consts : SIZE {8 * NW} NUMEQUALVERIFY DROP"] * (not packs(lay)),
+          f"= top0 : SIZE {H.digest_bytes} NUMEQUALVERIFY DROP",
           f"= vals : SIZE {24 * (NC + NN)} NUMEQUALVERIFY DROP",
           "cw = consts",
           f"repeat {NW}:",
           "    w, cw = peel8(cw)",
           f"    = w : {(1 << 32) - 1} ADD 64 RSHIFT 0 NUMEQUALVERIFY",
           "drop cw",
-          *(slot_lines(*slot) if slot else []),
           # what binds the constants before the machine's kappa (circuit.bind_value)
           f"sb = 0x{INIT.hex()} consts : {8 * (NW - 9)} LEFT CAT SHA256 SHA256",
           "bind = chal(sb)",
@@ -795,7 +881,7 @@ def source(lay: Layout, wp, H, real: bool = True, slot: tuple = None) -> tuple:
     L += ["ok = lhs canon(claim) : NUMEQUAL"] if real else ["= lhs explhs : NUMEQUALVERIFY", "= fd expfd : EQUALVERIFY",
                                                            "ok = canon(claim) explast : NUMEQUAL"]
     given = "" if real else "expclaim expvalue explhs explast expfd "
-    L.insert(main, f"in {given}{' '.join(ins)} vals:{24 * (NC + NN)} consts:{8 * NW} top0:{top} msgs[{n}]:{24 * D}"
+    L.insert(main, f"in {given}{' '.join(ins)} vals:{24 * (NC + NN)} {cin} top0:{H.digest_bytes} msgs[{n}]:{24 * D}"
                     + " jd:32" * bool(slot))
     info = dict(nodes=len(tracer.memo), flat_values=em.k, calls=dict(em.ops), scalar=len(scalar), wide=len(wide))
     return "\n".join(L) + "\n", info
@@ -819,17 +905,20 @@ def reference(lay: Layout, cs: Consts, proof: dict, wp, H, swap: dict = None) ->
                 errors=[e for e in view.errors if e not in ("final polynomial", "final check")])
 
 
-def witness(lay: Layout, cs: Consts, proof: dict, wp, exp: dict = None) -> dict:
-    """The script's inputs by name. exp: the reference's values, for source(real=False)."""
+def witness(lay: Layout, cs: Consts, proof: dict, wp, exp: dict = None, slot: tuple = None) -> dict:
+    """The script's inputs by name. exp: the reference's values, for source(real=False). slot: as source's."""
     flat, op, R = whir.flat, proof["opening"], wp.rounds
     def steps(msgs, nonces): return b"".join(words(c0 + c2) + n for (c0, c2), n in zip(msgs, nonces))
-    items = dict(vals=words(flat(proof["cells"]) + flat(proof["next"])), consts=words(cs.flat(lay)), top0=op.roots[0],
+    items = dict(vals=words(flat(proof["cells"]) + flat(proof["next"])), top0=op.roots[0],
                  msgs=[words(flat(m)) for m in proof["sumcheck"]], fin=words(flat(op.final_coeffs)),
                  fsc=steps(op.final_sumcheck, [b""] * wp.m_final))
+    items["cpk" if packs(lay) else "consts"] = packed(lay, cs, slot)
     for i in range(R):
         items[f"sc{i}"] = steps(op.sumcheck[i], op.fold_nonces[i] if wp.fold_pow else [b""] * wp.ks[i])
         items[f"lv{i}"] = b"".join(words(leaf) for leaf in op.leaves[i])
-        items[f"pa{i}"] = b"".join(d for path in op.paths[i] for d in path)
+        if wp.depth(i) > wp.top(i):
+            items[f"pa{i}"] = b"".join(d for path in op.paths[i][:-1] for d in path)
+        items[f"pm{i}"] = b"".join(op.paths[i][-1])
         if i < R - 1:
             items[f"top{i + 1}"], items[f"ood{i}"] = op.roots[i + 1], words(flat(op.ood[i]))
         if wp.query_pow:

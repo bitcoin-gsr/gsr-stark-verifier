@@ -34,7 +34,10 @@ pub fn pow(mut a: u64, mut e: u64) -> u64 {
     r
 }
 /// A root of unity of order 2^log_n (7 generates the multiplicative group).
-pub fn root(log_n: u32) -> u64 { pow(7, (P - 1) >> log_n) }
+pub fn root(log_n: u32) -> u64 {
+    assert!(log_n <= 32, "no root of unity of order 2^{log_n}");
+    pow(7, (P - 1) >> log_n)
+}
 
 pub type E = [u64; 3];
 pub const ZERO: E = [0, 0, 0];

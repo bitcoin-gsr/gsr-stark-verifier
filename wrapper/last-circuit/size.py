@@ -1,5 +1,6 @@
 """The last circuit at ZisK's real sizes: its rows and columns, the bytes it adds to the last proof, and the
-multiplications the Script verifier makes for it (not for the WHIR opening).
+multiplications the Script verifier makes for it (not for the WHIR opening); and how the last proof's multiproofs
+vary in size with its query indices.
 
     python3 -B size.py
 
@@ -19,6 +20,7 @@ import argument
 import bigstep
 import circuit
 import fast
+import measure
 import whir
 import zisk
 from circuit import Layout, Consts, Ext, clog2, constraints, public
@@ -136,6 +138,19 @@ def report(lam: int, blowup: int) -> None:
     print(f"  verifier multiplications for the circuit: {sum(work.values()):,} {dict(work)}")
 
 
+def multiproofs(lam: int, n: int = 20_000) -> list:
+    """The digests in the last proof's multiproofs, all rounds together, for n random draws of its query indices."""
+    wp, _ = measure.last_params(22, lam)
+    rng, out = random.Random(0), []
+    for _ in range(n):
+        asked = []
+        for i, q in enumerate(wp.queries):
+            js = [(rng.randrange(2 ** wp.top(i)), None) for _ in range(q)]
+            whir.multi_levels(js, wp.top(i), lambda lv, k: asked.append(k), lambda *_: None)
+        out.append(len(asked))
+    return out
+
+
 if __name__ == "__main__":
     work, made = check_count()
     # an honest proof's first round polynomial is zero at 0 and 1, which makes one product of the real run trivial
@@ -145,3 +160,9 @@ if __name__ == "__main__":
     for lam in (100, 128):
         for blowup in (2, 3):
             report(lam, blowup)
+    for lam in (100, 128):
+        c = multiproofs(lam)
+        mean = sum(c) / len(c)
+        sd = (sum((x - mean) ** 2 for x in c) / len(c)) ** 0.5
+        print(f"\nlast proof at {lam} bits: multiproof digests over {len(c):,} draws of the indices: mean {mean:.1f}, "
+              f"sd {sd:.1f}, fewest {min(c)}, most {max(c)}")

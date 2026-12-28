@@ -6,11 +6,12 @@ use std::time::Instant;
 
 #[derive(Clone, Debug)]
 pub struct Params {
-    pub m: u32, pub log_blowup: u32, pub ks: Vec<u32>, pub queries: Vec<u32>, pub ood: u32, pub caps: Vec<u32>,
-    pub fold_pow: u32, pub query_pow: u32,
+    pub m: u32, pub log_blowup: u32, pub ks: Vec<u32>, pub queries: Vec<u32>, pub ood: u32,
+    pub fold_pow: u32, pub query_pow: Vec<u32>,
 }
 impl Params {
-    pub fn cap(&self, i: usize) -> u32 { if self.caps.is_empty() { 0 } else { self.caps[i] } }
+    /// The grinding bits before round i's queries: one number for every round, or each round's.
+    pub fn qpow(&self, i: usize) -> u32 { self.query_pow.get(i).copied().unwrap_or(0) }
     pub fn rounds(&self) -> usize { self.ks.len() }
     pub fn m_final(&self) -> u32 { self.m - self.ks.iter().sum::<u32>() }
     pub fn depth(&self, i: usize) -> u32 { self.m + self.log_blowup - i as u32 - self.ks[i] }
@@ -54,8 +55,13 @@ fn eval(c: &[u64], x: u64) -> u64 {
 }
 
 /// A tree over the columns' values on the 2^depth-th roots of unity. values: by coset, a column after the other,
-/// if they were kept; else cols has the columns' coefficients, and a queried leaf is evaluated again.
-pub struct Tree<S: Suite> { values: Vec<Vec<u64>>, cols: Vec<Vec<u64>>, depth: u32, pub layers: Vec<Vec<S::D>> }
+/// if they were kept; else cols has the columns' coefficients, and a queried leaf is evaluated again. layers start
+/// at level low: a path's lower levels are hashed again from the 2^low leaves under its node.
+pub struct Tree<S: Suite> { h: S, values: Vec<Vec<u64>>, cols: Vec<Vec<u64>>, depth: u32, low: u32, pub layers: Vec<Vec<S::D>> }
+
+/// The stored levels of a tree have at most 2^KEPT nodes: past that the leaves' digests would be most of the
+/// prover's memory.
+const KEPT: u32 = 24;
 impl<S: Suite> Tree<S> {
     pub fn leaf(&self, j: usize) -> Vec<u64> {
         if self.values.is_empty() {
@@ -65,10 +71,21 @@ impl<S: Suite> Tree<S> {
         let s = self.values.len().trailing_zeros();
         self.values[j & ((1 << s) - 1)].chunks(1 << (self.depth - s)).map(|col| col[j >> s]).collect()
     }
-    pub fn top(&self, cap: u32) -> Vec<S::D> { self.layers[self.layers.len() - 1 - cap as usize].clone() }
-    pub fn path(&self, mut j: usize, cap: u32) -> Vec<S::D> {
+    pub fn root(&self) -> S::D { self.layers[self.layers.len() - 1][0].clone() }
+    pub fn path(&self, j: usize) -> Vec<S::D> {
         let mut out = vec![];
-        for layer in &self.layers[..self.layers.len() - 1 - cap as usize] {
+        if self.low > 0 {
+            let base = j >> self.low << self.low;
+            let mut level: Vec<S::D> = (base..base + (1 << self.low)).into_par_iter().map(|t| self.h.leaf(&self.leaf(t))).collect();
+            let mut k = j - base;
+            while level.len() > 1 {
+                out.push(level[k ^ 1]);
+                level = level.chunks(2).map(|c| self.h.node(&c[0], &c[1])).collect();
+                k >>= 1;
+            }
+        }
+        let mut j = j >> self.low;
+        for layer in &self.layers[..self.layers.len() - 1] {
             out.push(layer[j ^ 1]);
             j >>= 1;
         }
@@ -79,34 +96,47 @@ impl<S: Suite> Tree<S> {
 /// lanes: the round's coefficients by coordinate (one lane for base-field coefficients, three for extension).
 /// A column has 2^a coefficients and 2^s times as many values. They are computed a coset of the 2^a-th roots at a
 /// time, by a transform of size 2^a, not 2^depth, and hashed right away. Past 2^3 times the coefficients the
-/// values are not kept: they would be most of the prover's memory.
+/// values are not kept: they would be most of the prover's memory. 2^low cosets at a time give the nodes of level
+/// low, the tree's lowest stored level.
 pub fn commit<S: Suite>(h: &S, lanes: &[Vec<u64>], pr: &Params, i: usize) -> Tree<S> {
     let (k, depth) = (pr.ks[i], pr.depth(i));
     let a = (lanes[0].len() >> k).trailing_zeros();
     let (s, n, tw, w) = (depth - a, 1usize << a, twiddles(a), root(depth));
     let jobs: Vec<(usize, usize)> = (0..lanes.len()).flat_map(|l| (0..1usize << k).map(move |e| (l, e))).collect();
     let cols: Vec<Vec<u64>> = jobs.par_iter().map(|&(l, e)| lanes[l].iter().skip(e).step_by(1 << k).copied().collect()).collect();
-    let (digests, values): (Vec<Vec<S::D>>, Vec<Vec<u64>>) = (0..1usize << s).into_par_iter().map_init(|| (vec![1u64; n], vec![0u64; cols.len() * n]), |(scale, values), c| {
-        let wc = pow(w, c as u64);
-        for t in 1..n { scale[t] = mul(scale[t - 1], wc); }
-        values.par_chunks_mut(n).zip(&cols).for_each(|(v, p)| {
-            for t in 0..n { v[t] = mul(p[t], scale[t]); }
-            ntt(v, &tw);
-        });
-        let digests = (0..n).into_par_iter().with_min_len(64).map_init(|| vec![0u64; cols.len()], |leaf, u| {
-            for (x, v) in leaf.iter_mut().zip(values.chunks(n)) { *x = v[u]; }
-            h.leaf(leaf)
+    let low = depth.saturating_sub(KEPT).min(s);
+    let (nodes, values): (Vec<Vec<S::D>>, Vec<Vec<Vec<u64>>>) = (0..1usize << (s - low)).into_par_iter().map_init(|| (vec![1u64; n], vec![0u64; cols.len() * n]), |(scale, values), g| {
+        let mut kept = vec![];
+        let digests: Vec<Vec<S::D>> = (g << low..(g + 1) << low).map(|c| {
+            let wc = pow(w, c as u64);
+            for t in 1..n { scale[t] = mul(scale[t - 1], wc); }
+            values.par_chunks_mut(n).zip(&cols).for_each(|(v, p)| {
+                for t in 0..n { v[t] = mul(p[t], scale[t]); }
+                ntt(v, &tw);
+            });
+            if s <= 3 { kept.push(values.clone()); }
+            (0..n).into_par_iter().with_min_len(64).map_init(|| vec![0u64; cols.len()], |leaf, u| {
+                for (x, v) in leaf.iter_mut().zip(values.chunks(n)) { *x = v[u]; }
+                h.leaf(leaf)
+            }).collect()
         }).collect();
-        (digests, if s <= 3 { values.clone() } else { vec![] })
+        // leaf c + (u << s) is the u-th of coset c; the group's 2^low cosets' u-th leaves are those under node g + (u << (s - low))
+        let nodes = (0..n).into_par_iter().map(|u| {
+            let mut level: Vec<S::D> = digests.iter().map(|d| d[u]).collect();
+            while level.len() > 1 { level = level.chunks(2).map(|c| h.node(&c[0], &c[1])).collect(); }
+            level[0]
+        }).collect();
+        (nodes, kept)
     }).unzip();
-    // leaf c + (u << s) is the u-th of coset c
-    let mut layers = vec![(0..1usize << depth).into_par_iter().map(|j| digests[j & ((1 << s) - 1)][j >> s]).collect::<Vec<_>>()];
-    drop(digests);
+    let (m, values) = ((1usize << (s - low)) - 1, values.into_iter().flatten().collect());
+    let mut layers = vec![(0..1usize << (depth - low)).into_par_iter().map(|j| nodes[j & m][j >> (s - low)]).collect::<Vec<_>>()];
+    drop(nodes);
     while layers.last().unwrap().len() > 1 {
         let next = layers.last().unwrap().par_chunks(2).map(|c| h.node(&c[0], &c[1])).collect();
         layers.push(next);
     }
-    if s <= 3 { Tree { values, cols: vec![], depth, layers } } else { Tree { values: vec![], cols, depth, layers } }
+    let h = h.clone();
+    if s <= 3 { Tree { h, values, cols: vec![], depth, low, layers } } else { Tree { h, values: vec![], cols, depth, low, layers } }
 }
 
 /// eq(point, x) for every x; point[0] pairs with the lowest index bit.
@@ -157,10 +187,10 @@ pub fn eq_eval(a: &[E], b: &[E]) -> E {
 /// w: the weight's values there.
 pub fn open_prove<S: Suite, T: Transcript<S::D>>(h: &S, tr: &mut T, pr: &Params, mut c: Vec<E>, mut f: Vec<E>, mut w: Vec<E>, mut tree: Tree<S>, more: &[Tree<S>]) -> Opened {
     let (mut point, mut terms): (Vec<E>, Vec<(E, E, usize)>) = (vec![], vec![]);
-    let (mut roots, mut sumcheck, mut oods, mut leaves, mut paths) = (vec![], vec![], vec![], vec![], vec![]);
+    let (mut roots, mut sumcheck, mut oods, mut leaves, mut paths, mut indices) = (vec![], vec![], vec![], vec![], vec![], vec![]);
     let (mut fold_nonces, mut nonces, mut final_coeffs, mut times) = (vec![], vec![], String::new(), vec![]);
     let (mut more_leaves, mut more_paths) = (String::from("[]"), String::from("[]"));
-    roots.push(list(&tree.top(pr.cap(0)), |d| h.show(d)));
+    roots.push(h.show(&tree.root()));
 
     fn round<D, T: Transcript<D>>(tr: &mut T, f: &mut Vec<E>, w: &mut Vec<E>, c: &mut Vec<E>, grind: u32, point: &mut Vec<E>) -> (String, Option<String>) {
         let (c0, c2) = f.par_chunks(2).zip(w.par_chunks(2))
@@ -198,24 +228,25 @@ pub fn open_prove<S: Suite, T: Transcript<S::D>>(h: &S, tr: &mut T, pr: &Params,
             let lanes: Vec<Vec<u64>> = (0..3).map(|l| c.iter().map(|e| e[l]).collect()).collect();
             let nx = commit(h, &lanes, pr, i + 1);
             times.push((format!("commit{}", i + 1), t0.elapsed().as_secs_f64()));
-            let top = nx.top(pr.cap(i + 1));
-            roots.push(list(&top, |d| h.show(d)));
-            tr.absorb_top(&top);
+            let root = nx.root();
+            roots.push(h.show(&root));
+            tr.absorb_root(&root);
             z0s = (0..pr.ood).map(|_| tr.ext()).collect();
             let answers: Vec<E> = z0s.iter().map(|z| fold(&c, &pow_point(*z, n_vars))).collect();
             tr.absorb(&answers.iter().flatten().copied().collect::<Vec<_>>());
             oods.push(list(&answers, |e| js(*e)));
             next = Some(nx);
         }
-        if pr.query_pow > 0 { nonces.push(tr.grind(pr.query_pow)); }
+        if pr.qpow(i) > 0 { nonces.push(tr.grind(pr.qpow(i))); }
         let t0 = Instant::now();
-        let (depth, cap) = (pr.depth(i), pr.cap(i));
+        let depth = pr.depth(i);
         let idx: Vec<usize> = (0..pr.queries[i]).map(|q| tr.index(i, q, depth)).collect();
+        indices.push(list(&idx, |j| j.to_string()));
         leaves.push(list(&idx, |j| list(&tree.leaf(*j), |x| x.to_string())));
-        paths.push(list(&idx, |j| list(&tree.path(*j, cap), |d| h.show(d))));
+        paths.push(list(&idx, |j| list(&tree.path(*j), |d| h.show(d))));
         if i == 0 && !more.is_empty() {
             more_leaves = list(&idx, |j| list(more, |t| list(&t.leaf(*j), |x| x.to_string())));
-            more_paths = list(&idx, |j| list(more, |t| list(&t.path(*j, cap), |d| h.show(d))));
+            more_paths = list(&idx, |j| list(more, |t| list(&t.path(*j), |d| h.show(d))));
         }
         if !last {
             let gamma = tr.ext();
@@ -249,9 +280,9 @@ pub fn open_prove<S: Suite, T: Transcript<S::D>>(h: &S, tr: &mut T, pr: &Params,
         tr.weight(total);
     }
     let json = format!(
-        "{{\"roots\":[{}],\"sumcheck\":[{}],\"ood\":[{}],\"leaves\":[{}],\"paths\":[{}],\"final_coeffs\":{},\"final_sumcheck\":[{}],\"fold_nonces\":[{}],\"nonces\":[{}],\"more_leaves\":{},\"more_paths\":{}}}",
+        "{{\"roots\":[{}],\"sumcheck\":[{}],\"ood\":[{}],\"leaves\":[{}],\"paths\":[{}],\"final_coeffs\":{},\"final_sumcheck\":[{}],\"fold_nonces\":[{}],\"nonces\":[{}],\"indices\":[{}],\"more_leaves\":{},\"more_paths\":{}}}",
         roots.join(","), sumcheck.join(","), oods.join(","), leaves.join(","), paths.join(","), final_coeffs,
-        msgs.join(","), fold_nonces.join(","), nonces.join(","), more_leaves, more_paths);
+        msgs.join(","), fold_nonces.join(","), nonces.join(","), indices.join(","), more_leaves, more_paths);
     Opened { json, times }
 }
 
