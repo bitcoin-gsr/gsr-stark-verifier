@@ -7,8 +7,8 @@ Script.
 
 This is a prototype: unaudited, and built on an alpha release that its authors say is not for production.
 
-`../wrapper/` replaces this last proof by two smaller steps and verifies the second in Script: 70,994 WU at 100
-bits and 97,173 WU at 128, with a slower prover and a security argument that nobody outside has reviewed.
+`../wrapper/` replaces this last proof by two smaller steps and verifies the second in Script: 53,701 WU at 100
+bits and 74,546 WU at 128, with a slower prover and a security argument that nobody outside has reviewed.
 
 ## Result
 

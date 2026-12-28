@@ -407,7 +407,7 @@ tests/      test_verifier.py
 prover/     risc0-v3.0.6.patch
 reports/    measured runs: plain.json, compress.json, gsr-build.json, gsr-build-placed.json
 zisk/       a separate verifier, for ZisK's last proof at 128 proven bits (see zisk/README.md)
-wrapper/    research: ZisK's last proof replaced by two steps, 70,994 WU at 100 bits (see wrapper/README.md)
+wrapper/    research: ZisK's last proof replaced by two steps, 53,701 WU at 100 bits (see wrapper/README.md)
 ```
 
 ## Changes to the generator

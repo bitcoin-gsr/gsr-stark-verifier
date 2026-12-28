@@ -15,23 +15,27 @@ with probability at most 2⁻ᵇ.
 
 | Setting | Smallest term | With the Lean-checked bound | Where |
 |---|---:|---:|---|
-| 100 bits | 101.0 | 100.4 | the last proof's queries; with the checked bound, joining the big step's tables |
+| 100 bits | 100.0 | 100.0 | collisions of the last proof's 25-byte digest; next, its queries at 100.5 and 100.2 |
 | 128 bits | 128.0 | 115.0 | hash collisions; with the checked bound, the big step's queries |
 
 - **100 bits is the target setting.** It holds with either bound: the big step's first round has one query more
   than the first column needs, for the second. The 128-bit setting is given for comparison.
-- **These are single terms.** With the constants of the claim below, a false proof takes about 2¹⁰⁰ and 2¹²⁶
-  hash evaluations.
+- **These are single terms.** With the constants of the claim below, a forger's chance stays below 1/2 up to
+  about 2⁹⁷ and 2¹²⁵ hash evaluations.
+- **Some of the bits are work.** The last proof grinds: before each round's queries the prover finds a nonce
+  that gives the transcript 35, 29, 34 or 35 leading zero bits (33, 33, 34, 30 at 128), and 28 after each folding
+  message. A round's error then counts once per 2ᶻ hash evaluations, not per one (lemma 4). Of the queries'
+  100.5 bits, about 65.5 are chance and 35 are work.
 - **The two terms the parameter model (`script-primitives`) did not count do not lower the first column.** The
   challenge that joins the three tables has a term of 128.6 bits or more at 100 bits and 129.0 or more at 128.
   Without an out-of-domain sample after the first commitment, each challenge of the two arguments loses the
-  list size (6 to 12 bits) and stays above 150.
+  list size (4 to 13 bits) and stays above 150.
 - **The first column rests on a theorem that is only outlined in print.** WHIR's bounds this far from the code
   (the Johnson regime, where several codewords can be close to a word) rest on BCHKS25, theorem 4.6, stated
   with a proof outline. The Ethereum Foundation's soundcalc rests on it too. ArkLib has checked a weaker bound
   in Lean; the second column uses that one (`security.py checked`).
 - **One setting is at the edge.** Theorem 4.6 prints its multiplicity without a factor 2 that its derivation
-  has (Sources). Read as printed (`security.py printed`), the first column is 100.9 and 128.0, and 127.1 where
+  has (Sources). Read as printed (`security.py printed`), the first column is 100.0 and 128.0, and 127.1 where
   the big step runs at blowup 2³ instead of the 2² the results use.
 - **Assumed, not proven:** Poseidon2 behaves as a random permutation, also where a circuit evaluates it (A1);
   the code implements what this file describes (A2); the error of ZisK's stage-2 argument (A3); ZisK's own
@@ -43,8 +47,8 @@ The claim has two parts, one for each hash.
 
 1. **SHA-256 as a random oracle.** Take a prover with Q queries. Except with probability
    Q · ε₁ + 3 (Q² + 1) / 2ᵈ, when the Script accepts, the trace decoded from the prover's queries satisfies the
-   last circuit's constraints. ε₁ is the largest error of the last proof's messages and d the digest's bits,
-   208 or 256.
+   last circuit's constraints. ε₁ is the largest error of the last proof's messages, a ground one divided by
+   2ᶻ (lemma 4), and d the digest's bits, 200 or 256.
 2. **Poseidon2 as a random permutation,** which the prover may also invert, and SHA-256 as a random oracle for
    the constants' digest. A prover with Q queries finds constants and a trace that satisfy the last circuit's
    constraints, for public values that no tables of ZisK's last stage satisfy, with probability at most
@@ -66,7 +70,7 @@ A3's figure is generous: the constraint has degree at most 40 in the two challen
 ## The two protocols
 
 F is Goldilocks³, 2¹⁹² elements. A table is one multilinear polynomial with base-field coefficients, committed
-as a Merkle tree over its Reed–Solomon codeword. Rates are 2⁻² or 2⁻³ in the big step and 2⁻⁸ in the last
+as a Merkle tree over its Reed–Solomon codeword. Rates are 2⁻² or 2⁻³ in the big step and 2⁻¹² in the last
 proof.
 
 **The big step** (Poseidon2 transcript and trees; `big-step/bigstep.py`). The constants' tree is fixed in the
@@ -121,7 +125,7 @@ That is the test's own notion of a false claim. If the transcript is not doomed 
 satisfies the statement, and decoding f lists it. ∎
 
 ℓ is at most (m + ½) / √ρ, the number of codewords the Guruswami–Sudan decoder of multiplicity m can return. It
-is 2⁷ to 2¹² here, against a field of 2¹⁹². WHIR's own first rounds carry the same factor for the same reason:
+is 2⁴ to 2¹³ here, against a field of 2¹⁹². WHIR's own first rounds carry the same factor for the same reason:
 it samples each later commitment out of domain, not the first.
 
 **Lemma 3 (joining the tables).** Take the words f₀, f₁, f₂ under the three roots, f₀ (the constants) an exact
@@ -147,6 +151,13 @@ errors are
 
 with ℓ the list size of the code in question. `script-primitives/whir_model.py` computes the first three as
 the Ethereum Foundation's soundcalc does.
+
+*Grinding,* in the last proof only. After a folding round's message, and before a round's queries, the prover
+sends a nonce, and the transcript goes on only if hashing it in gives z leading zero bits; the next challenge
+comes from that hash. Each hash query has those bits with probability 2⁻ᶻ, independent of the challenge it
+leads to. So a prover with Q queries reaches a challenge in the round's bad set with probability at most
+Q · 2⁻ᶻ ε, and the round's term is ε · 2⁻ᶻ. This is Block and Tiwari's treatment of FRI's grinding (Sources), and
+it adds no assumption beyond SHA-256 as a random oracle. Against a quantum prover, Grover's search halves z.
 
 **Lemma 5 (the big step).** The errors of the big step's messages are:
 
@@ -234,6 +245,8 @@ by 2⁻¹⁶⁴.
 1. **Part 1.** The last proof's messages have the errors of lemma 6, and the proof is compiled with a Merkle
    tree and Fiat–Shamir over SHA-256. The BCS theorem gives the bound, and decoding the committed leaves gives
    the trace.
+   The Script checks each path below a round's top 9 to 13 levels on its own, and the top levels as one
+   multiproof that uses every digest once: it accepts exactly the leaves that plain paths would.
 2. **Part 2: the trace to the big step's proof.** By lemma 8 the prover has queried every permutation row of
    the trace in order. By lemma 7 and A2 the trace is then an accepting run of the big step's verifier with its
    Merkle paths: a proof of the big step, made with Q queries.
@@ -251,27 +264,30 @@ Bits, from `security.py`, with the big step at blowup 2².
 
 | Term | Big step, 100 | Big step, 128 | Last proof, 100 | Last proof, 128 |
 |---|---:|---:|---:|---:|
-| log₂ ℓ of the first round | 7.6 | 7.0 | 6.7 | 11.6 |
+| log₂ ℓ of the first round | 7.6 | 7.0 | 10.0 | 12.6 |
 | ZisK's stage-2 challenges (A3) | 154.4 | 155.0 | | |
-| zerocheck: point and constraints' challenge | 176.2 | 176.8 | 179.1 | 174.2 |
-| zerocheck: a round | 181.2 | 181.8 | 182.3 | 177.4 |
-| combining the values | 174.9 | 175.4 | 177.9 | 173.1 |
+| zerocheck: point and constraints' challenge | 176.2 | 176.8 | 175.7 | 173.2 |
+| zerocheck: a round | 181.2 | 181.8 | 179.0 | 176.4 |
+| combining the values | 174.9 | 175.4 | 174.6 | 172.0 |
 | batching sumcheck: a round | 183.4 | 184.0 | | |
 | joining the tables: the claims | 183.4 | 184.0 | | |
 | joining the tables: proximity | 128.6 | 131.5 | | |
-| opening: folding rounds | 117.6 | 128.5 | 119.6 | 133.6 |
-| opening: out-of-domain samples | 151.0 | 155.0 | 150.0 | 155.8 |
-| opening: queries | 101.9 | 128.5 | 101.0 | 131.9 |
-| Poseidon2: trees and sponge; SHA-256: collisions | 128.0 | 128.0 | 104.0 | 128.0 |
+| opening: folding rounds | 117.6 | 128.5 | 121.1 | 129.6 |
+| opening: out-of-domain samples | 151.0 | 155.0 | 145.0 | 146.8 |
+| opening: queries | 101.9 | 128.5 | 100.5 | 128.9 |
+| Poseidon2: trees and sponge; SHA-256: collisions | 128.0 | 128.0 | 100.0 | 128.0 |
+
+The last proof's folding and query terms include its grinding: without it they would be 93.1 and about 65.5
+at 100 bits.
 
 In the last circuit, at any setting: κ 182.8, `lam` 174.0, `gam` 175.6.
 
 - **At blowup 2³** the big step's queries give 101.4 and 128.0 bits.
 - **The multiplicities** are (96, 256, 12, 6, 128, 4, 6) for the big step at 100 bits and (64, 64, 8, 16, 6, 3,
-  3) at 128; (6, 4, 6, 256) and (192, 8, 24, 3) for the last proof. A larger one raises the queries' term and
+  3) at 128; (16, 16, 256, 12) and (96, 96, 64, 48) for the last proof. A larger one raises the queries' term and
   lowers the folding and joining terms.
 - **With the Lean-checked bound** the folding and joining terms are smaller, so the multiplicities are too:
-  100.4 and 115.0 bits for the big step at 2², 100.2 and 113.4 at 2³, 100.7 and 121.9 for the last proof. At
+  100.4 and 115.0 bits for the big step at 2², 100.2 and 113.4 at 2³, 100.2 and 115.9 for the last proof. At
   2² the joining term is then the smallest, 100.4. With the first round's 102 and 68 queries that the first
   column asks for, the big step would stand at 99.7 and 99.8; it has 103 and 69. Reaching 128 this way takes
   more queries or grinding in both steps.
@@ -281,8 +297,8 @@ In the last circuit, at any setting: κ 182.8, `lam` 174.0, `gam` 175.6.
 - **A1.** A random permutation has no equations, so part 2's model cannot be built. A known attack class uses a
   circuit deep enough to compute the Fiat–Shamir hash of its own proof (KRS25). Here the big step's statement
   is ZisK's fixed last-stage constraint.
-- **A2.** The circuit was tested and reviewed, not proven: 134 constraints, 19 changed proofs rejected at each
-  setting, six review rounds (`README.md`). Rounds 5 and 6 found three breaks of this kind and three smaller
+- **A2.** The circuit was tested and reviewed, not proven: 134 constraints, 22 changed proofs rejected at each
+  setting, eight review rounds (`README.md`). Rounds 5 and 6 found three breaks of this kind and three smaller
   gaps, all fixed; the sixth round's were found by writing lemma 7. The constants' tree is computed by the Rust
   prover alone.
 - **A3 and everything below it.** ZisK's stage-2 argument is taken as its authors built it, and so is the chain
@@ -292,8 +308,8 @@ In the last circuit, at any setting: κ 182.8, `lam` 174.0, `gam` 175.6.
 - **Poseidon2 itself.** The width-8 Goldilocks instance has no published test vectors, and the random
   permutation model says nothing about its algebra.
 - **Small biases.** A SHA-256 challenge coefficient is ten bytes mod p, within 2⁻¹⁶ of uniform. A query index
-  in the circuit is read with a bias of 2⁻³² (`README.md`). BCHKS25's rate is (dimension − 1) / length; the
-  model uses dimension / length.
+  in the circuit is read with a bias that multiplies a round's error by less than 1 + 2⁻¹⁹ (`README.md`).
+  BCHKS25's rate is (dimension − 1) / length; the model uses dimension / length.
 
 ## Sources
 
@@ -310,4 +326,5 @@ In the last circuit, at any setting: κ 182.8, `lam` 174.0, `gam` 175.6.
 - **BCS:** Ben-Sasson, Chiesa, Spooner, "Interactive Oracle Proofs", TCC 2016, with round-by-round soundness
   as in Canetti et al., STOC 2019.
 - **KRS25:** Khovratovich, Rothblum, Soukhanov, "How to Prove False Statements", ePrint 2025/118.
+- **Grinding:** Block, Tiwari, "On the Concrete Security of Non-interactive FRI", ePrint 2024/1161, section 3.2.
 - **Guruswami, Sudan,** "Improved decoding of Reed–Solomon and algebraic-geometry codes", 1999.
