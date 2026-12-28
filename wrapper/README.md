@@ -23,6 +23,7 @@ and design are in `RESULTS.md`.
 | | `slot.py` | The verifier in gsr-bridge's verifier slot: bound to the program's output, in the settle leaf |
 | `prover/` | Rust, 1,034 lines | Both provers, and the permutation as a library for the Python trace. Their proofs equal the Python ones byte for byte |
 | | `gpu/grind.swift` | The proofs of work on an Apple GPU (Metal): the same nonces as the CPU's search, about twelve times faster |
+| `regscript/` | `gen.py`, `test.py` | The last proof's verifier as a RegScript program, to compare: 7,839 B against the Script's 12,450 B, see its README |
 | `zisk-guest/` | `src/main.rs` | The rollup's program (gsr-rollup) as a ZisK guest; `native/` runs it on the host |
 | | `settle.py` | A settlement of the rollup on regtest with a ZisK proof and this verifier in the settle leaves |
 | | `growth.py` | How the settlement and the guest's steps grow with the transfers in a batch |

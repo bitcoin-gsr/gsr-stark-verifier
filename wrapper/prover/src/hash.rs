@@ -51,7 +51,12 @@ impl Suite for Sha {
     fn show(&self, d: &[u8; 32]) -> String { format!("\"{}\"", hex(&d[..self.digest])) }
 }
 impl Transcript<[u8; 32]> for Sha {
-    fn absorb(&mut self, elems: &[u64]) { self.state = sha(&[&self.state, bytes(elems)]); }
+    fn absorb(&mut self, elems: &[u64]) {
+        // ABSORB_CHUNK: the most words in one hash, as whir.CHUNK
+        let step = std::env::var("ABSORB_CHUNK").map_or(elems.len(), |s| s.parse().expect("ABSORB_CHUNK")).max(1);
+        if elems.is_empty() { self.state = sha(&[&self.state]); }
+        for c in elems.chunks(step) { self.state = sha(&[&self.state, bytes(c)]); }
+    }
     fn absorb_root(&mut self, root: &[u8; 32]) { self.state = sha(&[&self.state, &root[..self.digest]]); }
     fn ext(&mut self) -> E {
         self.state = sha(&[&self.state]);

@@ -123,6 +123,8 @@ def _bytes(elems) -> bytes: return b"".join(x.to_bytes(8, "little") for x in ele
 
 
 NONCE = 5                # bytes of a proof-of-work nonce: 2^40 tries, enough for 36 bits but with a chance of e^-16
+CHUNK = None             # the most words a transcript absorbs in one hash; None: any number. regscript/ sets 60,
+#                          since RegScript's hash takes 1,024 bytes (the Rust prover: ABSORB_CHUNK)
 
 
 class ShaTranscript:
@@ -132,7 +134,11 @@ class ShaTranscript:
     def __init__(self):
         self.state = _sha(b"last-circuit/v0")
 
-    def absorb(self, elems): self.state = _sha(self.state + _bytes(elems))
+    def absorb(self, elems):
+        step = CHUNK or max(len(elems), 1)
+        for k in range(0, max(len(elems), 1), step):
+            self.state = _sha(self.state + _bytes(elems[k:k + step]))
+
     def absorb_digest(self, d: bytes): self.state = _sha(self.state + d)
 
     def ext(self) -> tuple:
