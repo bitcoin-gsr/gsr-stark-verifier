@@ -18,10 +18,11 @@ and design are in `RESULTS.md`.
 | | `fast.py` | Drives the Rust prover for the last proof |
 | | `scriptgen.py` | The last proof's whole verifier as a source for `gsr build` |
 | | `test.py` | The circuit's checks, 75 s |
-| | `measure.py` | Proves ZisK's proof through both steps and spends it on the node, about 2 h from nothing, mostly grinding |
+| | `measure.py` | Proves ZisK's proof through both steps and spends it on the node, about 2 h from nothing with the CPU's grinding |
 | | `size.py` | The layout at the real size and the verifier's multiplications |
 | | `slot.py` | The verifier in gsr-bridge's verifier slot: bound to the program's output, in the settle leaf |
-| `prover/` | Rust, 1,026 lines | Both provers, and the permutation as a library for the Python trace. Their proofs equal the Python ones byte for byte |
+| `prover/` | Rust, 1,034 lines | Both provers, and the permutation as a library for the Python trace. Their proofs equal the Python ones byte for byte |
+| | `gpu/grind.swift` | The proofs of work on an Apple GPU (Metal): the same nonces as the CPU's search, about twelve times faster |
 | `zisk-guest/` | `src/main.rs` | The rollup's program (gsr-rollup) as a ZisK guest; `native/` runs it on the host |
 | | `settle.py` | A settlement of the rollup on regtest with a ZisK proof and this verifier in the settle leaves |
 | | `growth.py` | How the settlement and the guest's steps grow with the transfers in a batch |
@@ -32,6 +33,12 @@ and design are in `RESULTS.md`.
 ```bash
 cd wrapper/prover && cargo build --release --offline
 ```
+
+```bash
+cd wrapper/prover && swiftc -O gpu/grind.swift -o target/release/grind
+```
+
+The second is optional, for a Mac: with `GRIND` set to that program's path the prover grinds on the GPU.
 
 ```bash
 cd wrapper/big-step && python3 -B bigstep.py && python3 -B fastbig.py
@@ -91,9 +98,9 @@ Two things those bits are not:
 
 ## Limits
 
-- **The two steps add proving time, most of it grinding.** On 4 threads of an Apple M4 Pro the big step takes
-  61 s and the last proof about 5 min, plus 2³⁶·⁴ SHA-256 evaluations of grinding on average: 11.5 min on those
-  threads, or about 1 min on the GPU (measured apart, not built into the prover). All on top of ZisK's own
+- **The two steps add proving time, and need a GPU to grind fast.** On 4 threads of an Apple M4 Pro the big
+  step takes 61 s and the last proof about 5 min, plus 2³⁶·⁴ SHA-256 evaluations of grinding on average: about
+  1 min on that machine's GPU (`gpu/grind.swift`, Metal only), 11.5 min on the 4 threads. All on top of ZisK's own
   proof. `RESULTS.md` has the breakdown.
 - **Varops are 97% used at 100 bits,** 14M below the budget, in the slot form too. A multiproof with fewer
   digests funds less, but no draw of 20,000 comes near the limit (`RESULTS.md`). Any Script that adds work must
@@ -152,6 +159,9 @@ on the changes for size.
   degree; rounds whose paths are all multiproof; changed proofs that hit a multiproof's digests; the Merkle
   caps' leftovers in the provers; one table for the digest's size; figures the documents had wrong (RISC
   Zero's baseline, the cost of a forgery, the index's bias, the list sizes).
+- **The GPU's search (one reviewer, afterwards): no fault.** Its SHA-256 matched `hashlib` on 3,000 inputs,
+  and it returns the smallest nonce, as the CPU's search does. Taken: the prover shows the program's errors
+  and refuses a nonce out of range; dead code cut.
 - **The big step:** no break. Taken: the constants' commitment is checked against the key's file, and the
   fixture's operands are asserted.
 - **Minimalism:** the Python provers share one zerocheck, verifier and script generator share one replay, the
@@ -168,6 +178,7 @@ Declined:
 | Other foldings and final polynomials | none | `security.py search` finds (5,4,4,3) lightest; the next, (4,4,4,4), is 2,700 WU heavier by the model |
 | Last-round leaves without their first element; counted query numbers | 200–300 WU together, on an earlier verifier | Not redone on this one |
 | 4-byte nonces | 20 WU | They allow 32 bits of grinding, not 35 |
+| 37 bits of grinding before the second round's queries, for one query fewer | 976 WU, by the model | Two and a half times the grinding: 143 s on the GPU, 29 min on 4 threads |
 | Blowup 2¹⁴ or 2¹⁵ for the last proof | 270–410 WU, by the model | Four to eight times the commitment's 2–3 min |
 | Shorten the Security section to a pointer | about 25 lines | The assumptions belong here in plain words |
 | Drop the code for rounds with no plain path levels | about 7 lines | Settings with more queries or smaller trees reach them; tested on a small system |

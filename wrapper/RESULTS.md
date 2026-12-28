@@ -29,7 +29,8 @@ that spends it.
   in 20,000 draws of the indices is 177 (`size.py`).
 - **22 changed proofs are rejected** at each setting: values, zerocheck messages, public values, constants, and
   every part of the opening.
-- **The prover pays for the size:** grinding is most of its time, see below.
+- **The prover pays for the size:** grinding is about a minute on a GPU and most of its time without one, see
+  below.
 - **The bridge settlement on regtest was mined with the earlier verifier** (70,994 WU at 100 bits), see below.
 
 ## What changed for size (2026-12-28)
@@ -88,14 +89,17 @@ the model's difference in the opening to it (`security.py search 100 8 0 0` and 
 |---|---:|---|---:|---:|
 | none | 2⁸ | (26,17,14,12) | 77,867 | none |
 | 20, then 20 bits | 2¹² | (14,11,9,8) | 61,464 | under 1 s |
-| 28, then 30 bits | 2¹² | (12,9,8,7) | 56,261 | 66 s / 6 s |
-| **28, then 35, 29, 34, 35 bits** | 2¹² | (11,9,7,6) | **53,701** | 693 s / 60 s |
+| 28, then 30 bits | 2¹² | (12,9,8,7) | 56,261 | 66 s / 5 s |
+| **28, then 35, 29, 34, 35 bits** | 2¹² | (11,9,7,6) | **53,701** | 693 s / 57 s |
+| 28, then 35, 37, 34, 35 bits | 2¹² | (11,8,7,6) | 52,725 | 1,740 s / 143 s |
 
 - **Grinding adds no assumption** (`SECURITY.md`, lemma 4); what its bits are is in `README.md`, Security.
 - **The times are expectations.** One search's time varies like an exponential: one 35-bit search in twenty
   takes three times the mean.
-- **The GPU figure is a separate benchmark,** a Metal kernel on the M4 Pro: 1.5 billion SHA-256 a second against
-  131 million on 4 CPU threads. It is not in this repository's prover.
+- **The GPU is the M4 Pro's own,** through `prover/gpu/grind.swift`: 1.6 billion SHA-256 a second against 131
+  million on 4 CPU threads. It finds the nonces the CPU finds, so the proof is the same.
+- **The next step was not taken:** a query fewer in the second round costs two and a half times the grinding.
+  Each query after that costs hours.
 
 ## Prover
 
@@ -106,10 +110,11 @@ On an Apple M4 Pro, at 100 bits.
 | ZisK's proof up to its last stage, 14 cores (not counted below) | 461–482 s |
 | The big step, 4 threads | 61 s |
 | The last proof without its grinding, 4 threads | about 5 min |
-| The last proof's grinding, expected: 4 CPU threads / GPU | 693 s / 60 s |
+| The last proof's grinding, expected: GPU / 4 CPU threads | 57 s / 693 s |
 
-- **Measured here** on 3 threads of a busy machine, the last proof with its grinding took 1,406 s and 1,847 s at
-  100 bits. At 128 bits, whose grinding is expected to take 303 s on 4 threads, it took 549 s.
+- **Measured here** on 3 threads, the last proof with its grinding took 392 s at 100 bits with the GPU, about
+  58 s of it grinding, and gave the proof that the CPU's search had given in 1,406 s. At 128 bits, whose grinding
+  is expected to take 303 s on 4 threads, it took 549 s without the GPU.
 - **Not counted:** ZisK's own trace building (10 s on 14 cores) and a second run of ZisK's wrap (10 s) that an
   integrated prover would not need.
 
@@ -164,7 +169,8 @@ leaves and so its id, which the guest's output holds, and needs a new ZisK proof
   run either.
 - **A reviewed security proof.** `SECURITY.md` writes the argument and counts every term. Nobody outside this
   project has checked it.
-- **One prover.** The big step reads tables that a patched ZisK writes, and the GPU grinding is not in it.
+- **One prover.** The big step reads tables that a patched ZisK writes. The GPU's search is for Apple's Metal
+  only.
 
 ## Not recommended for now
 

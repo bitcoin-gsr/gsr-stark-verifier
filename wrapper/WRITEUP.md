@@ -76,8 +76,8 @@ numbers, and the code that produces them.
   the last proof's query bits are proof of work, not chance.
 - **Soundness also rests on Poseidon2,** in a width-8 Goldilocks instance that has no published test vectors.
 - **The prover is slower:** ZisK takes about 8 minutes on 14 cores before the two steps. The two steps then
-  take about 6 minutes on 4 threads, plus grinding: 11.5 minutes on those threads, or about 1 minute on the
-  laptop's GPU in a separate benchmark (`RESULTS.md`). The settlement was proved before the grinding: 589 s
+  take about 6 minutes on 4 threads, plus grinding: about 1 minute on the laptop's GPU, or 11.5 minutes on
+  those threads (`RESULTS.md`). The settlement was proved before the grinding: 589 s
   against 375 s with RISC Zero.
 - **It needs GSR,** which is not active on Bitcoin.
 - **Only the operator's settlement path was run.** The bridge's two exit paths hold the same verifier and were

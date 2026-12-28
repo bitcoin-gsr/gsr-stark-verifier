@@ -73,8 +73,16 @@ impl Transcript<[u8; 32]> for Sha {
         const NONCE: usize = 5;                     // bytes, as whir.NONCE
         assert!((1..=36).contains(&bits));
         let ok = |n: &u64| u64::from_le_bytes(sha(&[&base, &n.to_le_bytes()[..NONCE]])[..8].try_into().unwrap()) >> (64 - bits) == 0;
-        let n = (0u64..1 << (8 * NONCE - 16)).find_map(|b| (b << 16..(b + 1) << 16).into_par_iter().find_first(ok))
-            .expect("no nonce");                    // every core in one stretch
+        // GRIND names gpu/grind.swift's program, which finds the same nonce, the smallest, on the GPU
+        let n = if let Ok(gpu) = std::env::var("GRIND") {
+            let out = std::process::Command::new(gpu).args([hex(&base), bits.to_string()])
+                .stderr(std::process::Stdio::inherit()).output().expect("GRIND does not run");
+            String::from_utf8(out.stdout).unwrap().trim().parse().expect("GRIND gave no nonce")
+        } else {
+            (0u64..1 << (8 * NONCE - 16)).find_map(|b| (b << 16..(b + 1) << 16).into_par_iter().find_first(ok))
+                .expect("no nonce")                 // every core in one stretch
+        };
+        assert!(n < 1 << (8 * NONCE) && ok(&n));
         self.state = sha(&[&base, &n.to_le_bytes()[..NONCE]]);
         format!("\"{}\"", hex(&n.to_le_bytes()[..NONCE]))
     }
