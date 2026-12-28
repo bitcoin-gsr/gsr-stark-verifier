@@ -310,6 +310,7 @@ def arbitrary(lay: Layout, wp, H) -> None:
 
 
 REAL = [(100, 2), (100, 3), (128, 2), (128, 3)]      # security, and the big step's blowup
+CIRCUIT = hashlib.sha256(Path(circuit.__file__).read_bytes()).hexdigest()      # a last proof is of this circuit
 
 
 def cached(name: str, key, make):
@@ -355,7 +356,7 @@ def last_step(args, blowup: int = 8, final: Path = None) -> tuple:
         with tempfile.TemporaryDirectory() as tmp:
             proof, times = fast.prove_last(lay, trace, cs, wp, H, Path(tmp))
         return cs, proof, dict(witness=round(t1 - t0, 1), **{k: times[k] for k in ("commit", "zerocheck", "open", "all")})
-    return (lay, wp, H, *cached("last", (args, pr, wp, H.digest_bytes, prog.digest(), *([pf.roots] if final else [])), make))
+    return (lay, wp, H, *cached("last", (args, pr, wp, H.digest_bytes, prog.digest(), CIRCUIT, *([pf.roots] if final else [])), make))
 
 
 def proved(args, blowup: int = 8) -> dict:

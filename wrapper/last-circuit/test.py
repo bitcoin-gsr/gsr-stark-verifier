@@ -117,10 +117,10 @@ for row in [r for r in range(lay.nV) if prog.rows[r].op in circuit.vm.READS][:40
             trace[row][at[name]] = v
             assert circuit.check(lay, trace, table, only=[row]), (row, name, v)
         trace[row][at[name]] = old
-# a constant's row has no multiplicity and reads nothing, and a row that takes no input absorbs zero: cells that
-# no instruction word gives, which could otherwise steer the lookups' sum or a challenge
+# a constant's row has no multiplicity, reads nothing and names no cell, and a row that takes no input absorbs
+# zero: cells that no instruction word gives, which could otherwise steer the lookups' sum or a challenge
 for row in range(0, 2 * lay.nimm, 2):
-    for name in ("m0", "m1", "rd"):
+    for name in ("m0", "m1", "rd") + tuple(name for name, _ in circuit.DIGITS):
         trace[row][at[name]] = 1
         assert ("constant" in {c for _, c in circuit.failures(lay, trace, table, only=[row])}), (row, name)
         trace[row][at[name]] = 0
@@ -130,8 +130,22 @@ for row in [r for r in range(lay.nV) if prog.rows[r].op in (vm.IMM, vm.KEEP, vm.
     trace[row][sb:sb + circuit.SBOXES] = circuit.perm_cells(trace[row][:8])[0]
     assert "no input" in {c for _, c in circuit.failures(lay, trace, table, only=[row])}, row
     trace[row] = keep
+# the register starts at zero: no row absorbs its first value, which a row that multiplies by it would turn into
+# a result chosen after the lookups' challenges
+trace[0][at["eq"]] = 5
+assert "product start" in {c for _, c in circuit.failures(lay, trace, table, only=[0])}
+trace[0][at["eq"]] = 0
+# the row that draws gam is chosen when lam is known: it absorbs zero even if its word says that it reads a cell
+row = prog.names["gam"]
+keep = trace[row][:]
+trace[row][1], trace[row][at["rd"]], trace[row][3] = 5, 1, trace[row][3] + 8
+trace[row][sb:sb + circuit.SBOXES] = circuit.perm_cells(trace[row][:8])[0]
+fails = {c for _, c in circuit.failures(lay, trace, table, only=[row])}
+assert "input" in fails and "no input" not in fails and "word" not in fails, fails
+trace[row] = keep
 print("instruction words: no other digit of a cell's number or of a multiplicity satisfies a machine row; a constant's "
-      "row has neither, and a row without input absorbs zero")
+      "row has neither and names no cell, a row without input absorbs zero, and so does the last row whatever its "
+      "word; the register starts at zero")
 
 # the lookups: a machine row that claims a multiplicity one too high (the last row the checks use, so that every
 # check still passes) leaves the lookups' sum nonzero at its end: with its own word in the text, where the cells'

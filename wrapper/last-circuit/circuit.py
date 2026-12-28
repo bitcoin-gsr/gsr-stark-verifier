@@ -30,7 +30,9 @@ that reads a cell subtracts 1 / (gam - cell - lam * value), and adds mult / (gam
 result; it also subtracts 1 / (gam2 - row - lam * word) for its instruction word, which a text row adds for each
 of its four words. gam and lam are the results of the machine's last rows, so every row's sponge has absorbed
 what the fractions are made of before they are drawn: the value read and the instruction word. That word gives
-the cell, the multiplicity and the operation uniquely, because each part is a cell with a checked range.
+the cell, the multiplicity and the operation uniquely, because each part is a cell with a checked range. The
+last row, which draws gam, is chosen after lam is known: its value is fixed to zero, and its word then has to be
+the program's for all but a few lam (wrapper/SECURITY.md, lemma 7).
 
 Nothing here needs a second commitment: the lookups' challenges come from the big step's transcript, not from
 this proof's, so one tree holds the trace.
@@ -406,6 +408,8 @@ def public(lay: Layout, cs: Consts) -> Pub:
         one("POL", prog.names[name], v)
     one("pin", prog.names["bind"])               # the constants are fixed before kappa
     one("PINL", prog.names["bind"], bind_value(lay, cs))
+    one("pin", prog.names["gam"])                # absorbs zero whatever its word says: it is chosen after lam
+    one("ehs", 0)                                # the register starts at zero: no row absorbs it
     one("te", prog.names["tie"])
     one("TEX", prog.names["tie"], tie_value(lay, cs))
     rows("tx", nV, T1)
@@ -654,9 +658,9 @@ def constraints(lay: Layout, F, c: list, n: list, p: dict) -> tuple:
     word = add(add(add(b, mulc(2, hb0)), add(mulc(4, hb1), mulc(8, rd))),
                add(mulc(16, setb), add(mulc(32, mult), mulc(32 * (vm.MAXMULT + 1), cellno))))
     S("word", mul(p["vm"], sub(I[3], word)))
-    # a constant's row has no multiplicity and reads nothing (its word is the constant, so these cells are no part
-    # of it); and nothing is absorbed where the machine takes no M: constants, KEEP, SQUEEZE
-    S("constant", mul(p["imm"], add(mult, rd)))
+    # a constant's row has no multiplicity, reads nothing and names no cell (its word is the constant, so these
+    # cells are no part of it); and nothing is absorbed where the machine takes no M: constants, KEEP, SQUEEZE
+    S("constant", mul(p["imm"], add(add(mult, rd), cellno)))
     one = F.const(1)
     W("no input", xm(ext(add(p["imm"], mul(p["vm"], mul(sub(one, rd), sub(one, b))))), ilo))
     # the result, which is the next row's accumulator. Not reading: KEEP, INPUT, SQUEEZE by bits 0 and 1.
@@ -714,7 +718,7 @@ def witness(lay: Layout, mc: vm.Machine, pf, cs: Consts) -> tuple:
     total, cap = ZERO, [0] * 4
     for r, row in enumerate(prog.rows):
         cap = hashrow(r, list(mc.m[r]) + [row.word] + cap)[4:]
-        if r:                                      # the first row's accumulator and register are not used
+        if r:                                      # the first row's accumulator is not used, its register zero
             put(r, "zsq", mc.before[r][0])
             put(r, "eq", mc.before[r][1])
         put(r, "wsum", total)
