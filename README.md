@@ -11,7 +11,8 @@ mined on regtest.
 > This is an experimental research artifact. It has not been audited or independently reviewed for
 > cryptographic or implementation security. It targets proposed consensus changes (Tapleaf 0xC2) that are not
 > part of Bitcoin. The verifier is fixed-shape: it checks one pinned proof statement, with hard-coded circuit
-> commitments, FRI parameters and public inputs, not arbitrary STARK proofs. Use it at your own risk; see
+> commitments and FRI parameters, not arbitrary STARK proofs. Its public inputs are pinned too, unless
+> `tools/run.py --journal-digest` takes a guest's journal digest from the stack. Use it at your own risk; see
 > [`LICENSE`](LICENSE) for the disclaimer of warranty and liability.
 
 Two more verifiers sit beside it, for ZisK, a RISC-V zkVM over Goldilocks. `zisk/` checks ZisK's last proof

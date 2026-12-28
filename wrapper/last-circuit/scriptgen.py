@@ -729,7 +729,7 @@ def const_lines(lay: Layout, NW: int, slot: tuple) -> tuple:
     head, rest = 4 * nw + (0 if slot else 8 * KEY), 8 * (NW - KEY - OUT)
     lines = [f"= cpk : SIZE {head + rest} NUMEQUALVERIFY DROP"]
     if slot:
-        assert slot[1] % 4 == 0 and 0 < nw <= OUT
+        assert len(slot[0]) == KEY and slot[1] % 4 == 0 and 0 < nw <= OUT
         lines += [f"ow = cpk : {4 * nw} LEFT", "= jd ow : SHA256 EQUALVERIFY", f"consts = : 0x{words(slot[0]).hex()}"]
     else:
         lines += [f"consts = cpk : {8 * KEY} LEFT", f"ow = cpk : {8 * KEY} {4 * nw} SUBSTR"]

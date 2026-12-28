@@ -110,7 +110,7 @@ def size(wh, digest: int) -> int:
     for rd in wh.rounds()[0]:
         top = whir.top_levels(rd["depth"], rd["q"])
         paths += (rd["q"] * (rd["depth"] - top) + wm.siblings_expected(top, rd["q"])) * digest
-    return round(pb["total"] - pb["paths"] - pb["caps"] + paths - pb["pow"] * (8 - whir.NONCE) / 8)
+    return round(pb["total"] - pb["paths"] + paths - pb["pow"] * (8 - whir.NONCE) / 8)
 
 
 def smallest(bits: int, blowup: int, fold: int, query) -> tuple:
@@ -192,6 +192,9 @@ def check():
         assert (wp.ood, wp.fold_pow, wp.query_pow) == (1, 0, 0) and case in measure.REAL
         lay = circuit.Layout(wp, bigstep.program(a, wp, vk))
         assert (lay.n, lay.n + circuit.clog2(lay.ncols)) == (CIRCUIT["n"], CIRCUIT["vars"])
+        lp, sha = measure.last_params(CIRCUIT["vars"], case[0])         # the last proof as measure.py proves it
+        assert (lp.log_blowup, lp.ks, lp.queries, lp.fold_pow, lp.query_pow) == last_stage.LAST[case[0]] \
+            and lp.ood == 1 and lp.multi and sha.digest_bytes == last_stage.DIGEST[case[0]]
         assert len(bigstep.exports(a, wp)) == CIRCUIT["exports"] and (lay.nV, lay.nT) == (CIRCUIT["rows"], CIRCUIT["text"])
         row, pub = [(1, 0, 0)] * lay.ncols, defaultdict(lambda: (1, 0, 0))
         scalar, wide = circuit.constraints(lay, circuit.Ext, row, row, pub)

@@ -80,9 +80,9 @@ Two things those bits are not:
 
 - **Not all chance.** The last proof's prover finds a SHA-256 proof of work of 28 bits after each of its 16
   folding messages and of up to 35 bits before each round's queries. Each divides the next challenge's error by
-  2 to its bits (ePrint 2024/1161, section 3.2). Without them the folding rounds would stand at 93.1 bits and
-  the queries at about 65.5. That is proven, but paid in hashes, which hardware makes cheaper, not in
-  probability.
+  2 to its bits (ePrint 2024/1161, section 3.2). Without them the folding rounds would stand at 93.1 bits (74.8
+  with the Lean-checked bound) and the queries at about 65.5. That is proven, but paid in hashes, which hardware
+  makes cheaper, not in probability.
 - **Not 100 bits against a quantum computer.** Nothing here uses elliptic curves or pairings, so Shor's
   algorithm breaks none of it. Grover's search halves the bits of a search, such as a proof of work or a hunt
   for a lucky transcript, so plan on about half the bits. No bound against quantum attackers is computed
@@ -95,6 +95,9 @@ Two things those bits are not:
   61 s and the last proof about 5 min, plus 2³⁶·⁴ SHA-256 evaluations of grinding on average: 11.5 min on those
   threads, or about 1 min on the GPU (measured apart, not built into the prover). All on top of ZisK's own
   proof. `RESULTS.md` has the breakdown.
+- **Varops are 97% used at 100 bits,** 14M below the budget, in the slot form too. A multiproof with fewer
+  digests funds less, but no draw of 20,000 comes near the limit (`RESULTS.md`). Any Script that adds work must
+  be measured again.
 - **Not one prover.** The big step proves the tables that a patched ZisK writes, and runs ZisK's wrap a second
   time to get stage 2 for its own challenges.
 - **Public values are an input,** except in the slot form (`scriptgen.source(..., slot=)`), which fixes the

@@ -82,7 +82,7 @@ patch makes the prover's search compare the raw word, as the script does.
 
 ## Run it
 
-`tools/build.sh` builds the node, the meter and the gsr CLI.
+`tools/build.sh` builds the node, the meter and the gsr CLI. Python 3.10 or newer, as for the main verifier.
 
 ```bash
 python3 zisk/tools/run.py
@@ -138,6 +138,9 @@ pil2-proofman's C++ verifier, and `tools/extract.py` writes `fixtures/circuit.js
   stage runs alone; a production fork should carry it with each tree and transcript.
 - CPU only. There is no CUDA path for SHA-256.
 - The saved proof's hash tag still says BLAKE3, so `cargo-zisk verify` refuses it. Use `tools/native.py`.
+- Fewer queries need a protocol change. By a model of ePrint 2026/2056 (not built), a fresh challenge for each
+  batched column and each fold, instead of powers of one, would allow 39 queries at the same bits, about 11,900 WU
+  less; sampling beyond the Johnson bound (BEEP) 37 or 38, about 15,500–17,600 WU less. Both change ZisK's prover.
 
 ## Review suggestions not taken
 

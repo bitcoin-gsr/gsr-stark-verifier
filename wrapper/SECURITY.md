@@ -23,8 +23,8 @@ with probability at most 2⁻ᵇ.
 - **These are single terms.** With the constants of the claim below, a forger's chance stays below 1/2 up to
   about 2⁹⁷ and 2¹²⁵ hash evaluations.
 - **Some of the bits are work.** The last proof grinds: before each round's queries the prover finds a nonce
-  that gives the transcript 35, 29, 34 or 35 leading zero bits (33, 33, 34, 30 at 128), and 28 after each folding
-  message. A round's error then counts once per 2ᶻ hash evaluations, not per one (lemma 4). Of the queries'
+  whose hash into the transcript has its top 35, 29, 34 or 35 bits zero (33, 33, 34, 30 at 128), and 28 after
+  each folding message. A round's error then counts once per 2ᶻ hash evaluations, not per one (lemma 4). Of the queries'
   100.5 bits, about 65.5 are chance and 35 are work.
 - **The two terms the parameter model (`script-primitives`) did not count do not lower the first column.** The
   challenge that joins the three tables has a term of 128.6 bits or more at 100 bits and 129.0 or more at 128.
@@ -153,8 +153,8 @@ with ℓ the list size of the code in question. `script-primitives/whir_model.py
 the Ethereum Foundation's soundcalc does.
 
 *Grinding,* in the last proof only. After a folding round's message, and before a round's queries, the prover
-sends a nonce, and the transcript goes on only if hashing it in gives z leading zero bits; the next challenge
-comes from that hash. Each hash query has those bits with probability 2⁻ᶻ, independent of the challenge it
+sends a nonce, and the transcript goes on only if the hash that takes it in has its top z bits zero, the hash's
+first 8 bytes read as a little-endian number; the next challenge comes from that hash. Each hash query has those bits with probability 2⁻ᶻ, independent of the challenge it
 leads to. So a prover with Q queries reaches a challenge in the round's bad set with probability at most
 Q · 2⁻ᶻ ε, and the round's term is ε · 2⁻ᶻ. This is Block and Tiwari's treatment of FRI's grinding (Sources), and
 it adds no assumption beyond SHA-256 as a random oracle. Against a quantum prover, Grover's search halves z.
@@ -277,8 +277,8 @@ Bits, from `security.py`, with the big step at blowup 2².
 | opening: queries | 101.9 | 128.5 | 100.5 | 128.9 |
 | Poseidon2: trees and sponge; SHA-256: collisions | 128.0 | 128.0 | 100.0 | 128.0 |
 
-The last proof's folding and query terms include its grinding: without it they would be 93.1 and about 65.5
-at 100 bits.
+The last proof's folding and query terms include its grinding: at the same multiplicities, without it they
+would be 93.1 and about 65.5 at 100 bits, and 74.8 and about 65.2 with the Lean-checked bound.
 
 In the last circuit, at any setting: κ 182.8, `lam` 174.0, `gam` 175.6.
 
@@ -287,7 +287,8 @@ In the last circuit, at any setting: κ 182.8, `lam` 174.0, `gam` 175.6.
   3) at 128; (16, 16, 256, 12) and (96, 96, 64, 48) for the last proof. A larger one raises the queries' term and
   lowers the folding and joining terms.
 - **With the Lean-checked bound** the folding and joining terms are smaller, so the multiplicities are too:
-  100.4 and 115.0 bits for the big step at 2², 100.2 and 113.4 at 2³, 100.2 and 115.9 for the last proof. At
+  100.4 and 115.0 bits for the big step at 2², 100.2 and 113.4 at 2³, 100.2 and 115.9 for the last proof's
+  opening, whose smallest term overall stays the digest's collisions at 100.0 bits at the 100-bit setting. At
   2² the joining term is then the smallest, 100.4. With the first round's 102 and 68 queries that the first
   column asks for, the big step would stand at 99.7 and 99.8; it has 103 and 69. Reaching 128 this way takes
   more queries or grinding in both steps.
