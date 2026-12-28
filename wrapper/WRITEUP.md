@@ -11,10 +11,10 @@ verified by one tapleaf script in the transaction that spends it. No trusted set
 | Verifier in Script | Spend |
 |---|---:|
 | ZisK's last proof checked directly (FRI, SHA-256), 128 bits | 266,853–294,663 WU |
-| Two-step wrap, 100 bits | 71,063 WU |
+| Two-step wrap, 100 bits | 70,994 WU |
 | Two-step wrap, 128 bits | 97,173 WU |
 
-Measured on a node running the GSR branch, with ZisK's real proof. At 100 bits the script is 12,239 B and the
+Measured on a node running the GSR branch, with ZisK's real proof. At 100 bits the script is 12,170 B and the
 witness 58,332 B in 42 items.
 
 A real rollup settlement (two deposits, a transfer, a withdrawal) was mined on regtest under standard policy at
@@ -24,7 +24,7 @@ A real rollup settlement (two deposits, a transfer, a withdrawal) was mined on r
 
 | | Varops used | Funded by the weight |
 |---|---:|---:|
-| 100 bits | 618.6M | 710.1M (87%) |
+| 100 bits | 617.4M | 709.4M (87%) |
 | 128 bits | 748.0M | 971.2M (77%) |
 
 The verifier is paid for by its own bytes at BIP 440's 10,000 varops per WU. Prime-field arithmetic needs no new
@@ -43,7 +43,7 @@ zkVMs wrap their last proof for the EVM, usually in a pairing SNARK. Here the wr
 3. **The script** checks that last proof: 21, 14, 11 and 9 queries at 100 bits, with 20-bit grinding and
    26-byte digests.
 
-Of the 71,063 WU, the opening is 71%, the script 17%, the circuit's values and zerocheck 8%.
+Of the 70,994 WU, the opening is 71%, the script 17%, the circuit's values and zerocheck 8%.
 
 ## What a settlement pays per payment
 
@@ -65,13 +65,14 @@ numbers, and the code that produces them.
 
 ## Limits
 
-- **The security argument is our own and unreviewed** (`SECURITY.md`). Its smallest error terms are 101.0 and
-  128.0 bits, on a proximity theorem of 2025 whose proof is published as an outline; with the weaker bound that
-  is checked in Lean, 99.7 and 115.0. It models Poseidon2 as a random permutation, also inside the circuit, as
+- **The security argument is our own and unreviewed** (`SECURITY.md`). At 100 bits, the setting we
+  target, its smallest error term is 101.0 bits on a proximity theorem of 2025 whose proof is published as an
+  outline, and 100.4 with the weaker bound that is checked in Lean. At 128 bits they are 128.0 and 115.0. It models Poseidon2 as a random permutation, also inside the circuit, as
   every recursive STARK does.
 - **Soundness also rests on Poseidon2,** in a width-8 Goldilocks instance that has no published test vectors.
-- **The prover is slower:** 589 s for the settlement's batch against 375 s with RISC Zero on the same machine.
-  ZisK takes 461 s of that; the two steps add 123 s where ZisK's own last stage takes 42 s.
+- **The prover is slower:** 589 s for the settlement's batch against 375 s with RISC Zero on the same machine,
+  461 s of it ZisK and 123 s the two steps. The two steps have since been made faster: 61 s and 17 s with 4
+  threads, where they took 94 s and 170 s (`RESULTS.md`). The settlement was not timed again.
 - **It needs GSR,** which is not active on Bitcoin.
 - **Only the operator's settlement path was run.** The bridge's two exit paths hold the same verifier and were
   not settled.

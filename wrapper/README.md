@@ -17,11 +17,11 @@ and design are in `RESULTS.md`.
 | | `argument.py` | The proof of that trace: a zerocheck, then one WHIR opening with a SHA-256 tree |
 | | `fast.py` | Drives the Rust prover for the last proof |
 | | `scriptgen.py` | The last proof's whole verifier as a source for `gsr build` |
-| | `test.py` | The circuit's checks, 85 s |
+| | `test.py` | The circuit's checks, 75 s |
 | | `measure.py` | Proves ZisK's proof through both steps and spends it on the node, 16 min from nothing |
 | | `size.py` | The layout at the real size and the verifier's multiplications |
 | | `slot.py` | The verifier in gsr-bridge's verifier slot: bound to the program's output, in the settle leaf |
-| `prover/` | Rust, 940 lines | Both provers. Their proofs equal the Python ones byte for byte |
+| `prover/` | Rust, 990 lines | Both provers, and the permutation as a library for the Python trace. Their proofs equal the Python ones byte for byte |
 | `zisk-guest/` | `src/main.rs` | The rollup's program (gsr-rollup) as a ZisK guest; `native/` runs it on the host |
 | | `settle.py` | A settlement of the rollup on regtest with a ZisK proof and this verifier in the settle leaves |
 | | `growth.py` | How the settlement and the guest's steps grow with the transfers in a batch |
@@ -52,8 +52,9 @@ Builds and proofs are kept in `last-circuit/build/`.
 
 ## Limits
 
-- **The prover is slower than ZisK's last stage:** about 100 s against 42 s on a 14-core Apple M4 Pro. `RESULTS.md` has
-  the breakdown and a faster setting.
+- **The two steps add proving time:** 61 s for the big step and 17 s for the last proof with 4 threads on an
+  Apple M4 Pro, on top of ZisK's own proof. Not compared with ZisK's last stage at the same thread count.
+  `RESULTS.md` has the breakdown.
 - **Not one prover.** The big step proves the tables that a patched ZisK writes, and runs ZisK's wrap a second
   time to get stage 2 for its own challenges.
 - **Public values are an input,** except in the slot form (`scriptgen.source(..., slot=)`), which fixes the
@@ -62,8 +63,8 @@ Builds and proofs are kept in `last-circuit/build/`.
   ZisK and mines its settlement on regtest: 76,317 WU against 286,799 WU with RISC Zero, proved in 589 s
   against 375 s. The two exit leaves were not run. See `RESULTS.md`.
 - **The security argument is written, not reviewed by cryptographers** (`SECURITY.md`, `security.py`). Its
-  smallest error terms are 101.0 and 128.0 bits; with the one proximity bound that is machine checked, 99.7 and
-  115.0. It models Poseidon2 as a random permutation, also inside the circuit, takes the code's correctness
+  smallest error term at the 100-bit setting, the target, is 101.0 bits, and 100.4 with the one proximity bound
+  that is machine checked; at 128 bits, 128.0 and 115.0. It models Poseidon2 as a random permutation, also inside the circuit, takes the code's correctness
   from tests and review, and takes ZisK's own soundness as given.
 - **Poseidon2 of width 8** is the reference instance for Goldilocks, which has no known-answer test. A Merkle
   node is a truncated permutation, as in Plonky3.
@@ -71,15 +72,16 @@ Builds and proofs are kept in `last-circuit/build/`.
   the verifier as one below p. A prover gains a factor of at most 1 + queries · 2⁻³².
 - **Free cells without effect.** A constant's row leaves four bits unconstrained. No constraint or sum reads
   them there.
-- **The witness is made in Python,** 12 s. The Python provers are references for small systems only.
+- **The witness is made in Python,** 1 s with the permutation from the prover's library and 12 s without. The
+  Python provers are references for small systems only.
 - **Sibling checkouts:** `slot.py` and `zisk-guest` expect gsr-rollup (with its gsr-bridge submodule) beside this
   repository, and on macOS the `DYLD_LIBRARY_PATH` that gsr-bridge's README sets for its consensus runner.
 
 ## Review
 
-Six rounds of independent review. The first three were on the toy this directory began as, the fourth on the
+Seven rounds of independent review. The first three were on the toy this directory began as, the fourth on the
 opening's size, the fifth on the finished system (one reviewer each for the circuit's soundness, the big step's
-soundness, and minimalism), the sixth on the security argument.
+soundness, and minimalism), the sixth on the security argument, the seventh on the faster provers.
 
 - **Round 5 found two breaks in the circuit and one smaller gap, now fixed and re-checked by the same reviewer.**
   - *The constants were not bound.* One comparison at a challenge tied the prover's constants to the machine's
@@ -98,6 +100,10 @@ soundness, and minimalism), the sixth on the security argument.
   - *In the argument:* the constants' digest has 192 bits, which needs a count of multicollisions; a tree node
     is a truncated permutation, which collides under the inverse permutation, so binding needs the leaves'
     sponges (lemma 8); and the model mixed Poseidon2's equations with a random permutation (now two parts).
+- **Round 7, on the faster provers (correctness and minimalism): no proof differs.** The reviewer compared old
+  and new on 1,850 parameter sets of the commitment and 230,000 permutations. Taken: table words that are not
+  field elements are refused; the library reduces its inputs and is compared with the Python permutation at
+  every import; all `unsafe` but one byte view and a C build dependency went.
 - **The big step:** no break. Taken: the constants' commitment is checked against the key's file, and the
   fixture's operands are asserted.
 - **Minimalism:** the Python provers share one zerocheck, verifier and script generator share one replay, the
@@ -121,3 +127,6 @@ Declined:
 | The public columns as loops | none expected | Their terms are irregular |
 | `bigstep.prove`'s opening through `whir.open_prove` | about 40 lines | Three trees and the machine's transcript; the Rust prover is the one used |
 | Drop `Layout.where` | a few lines | It names the row in a failed check |
+| Fall back to Python when the prover's library does not load | none | A broken build should show |
+| Hash several leaves side by side | 5–10% of the big step's hashing | Measured; 30 lines |
+| Branch-free field addition | 4% of a permutation | Measured; changes the code everything rests on |
