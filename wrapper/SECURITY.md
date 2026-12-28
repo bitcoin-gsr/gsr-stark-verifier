@@ -15,15 +15,17 @@ with probability at most 2⁻ᵇ.
 
 | Setting | Smallest term | With the Lean-checked bound | Where |
 |---|---:|---:|---|
-| 100 bits | 101.0 | 99.7 | the openings' queries |
+| 100 bits | 101.0 | 100.4 | the last proof's queries; with the checked bound, joining the big step's tables |
 | 128 bits | 128.0 | 115.0 | hash collisions; with the checked bound, the big step's queries |
 
+- **100 bits is the target setting.** It holds with either bound: the big step's first round has one query more
+  than the first column needs, for the second. The 128-bit setting is given for comparison.
 - **These are single terms.** With the constants of the claim below, a false proof takes about 2¹⁰⁰ and 2¹²⁶
   hash evaluations.
 - **The two terms the parameter model (`script-primitives`) did not count do not lower the first column.** The
-  challenge that joins the three tables has a term of 121.6 bits or more at 100 bits and 129.0 or more at 128.
+  challenge that joins the three tables has a term of 128.6 bits or more at 100 bits and 129.0 or more at 128.
   Without an out-of-domain sample after the first commitment, each challenge of the two arguments loses the
-  list size (7 to 12 bits) and stays above 150.
+  list size (6 to 12 bits) and stays above 150.
 - **The first column rests on a theorem that is only outlined in print.** WHIR's bounds this far from the code
   (the Johnson regime, where several codewords can be close to a word) rest on BCHKS25, theorem 4.6, stated
   with a proof outline. The Ethereum Foundation's soundcalc rests on it too. ArkLib has checked a weaker bound
@@ -249,29 +251,30 @@ Bits, from `security.py`, with the big step at blowup 2².
 
 | Term | Big step, 100 | Big step, 128 | Last proof, 100 | Last proof, 128 |
 |---|---:|---:|---:|---:|
-| log₂ ℓ of the first round | 9.0 | 7.0 | 6.7 | 11.6 |
-| ZisK's stage-2 challenges (A3) | 153.0 | 155.0 | | |
-| zerocheck: point and constraints' challenge | 174.8 | 176.8 | 179.1 | 174.2 |
-| zerocheck: a round | 179.8 | 181.8 | 182.3 | 177.4 |
-| combining the values | 173.4 | 175.4 | 177.9 | 173.1 |
-| batching sumcheck: a round | 182.0 | 184.0 | | |
-| joining the tables: the claims | 182.0 | 184.0 | | |
-| joining the tables: proximity | 121.6 | 131.5 | | |
-| opening: folding rounds | 123.6 | 128.5 | 119.6 | 133.6 |
-| opening: out-of-domain samples | 153.8 | 155.0 | 150.0 | 155.8 |
-| opening: queries | 101.7 | 128.5 | 101.0 | 131.9 |
+| log₂ ℓ of the first round | 7.6 | 7.0 | 6.7 | 11.6 |
+| ZisK's stage-2 challenges (A3) | 154.4 | 155.0 | | |
+| zerocheck: point and constraints' challenge | 176.2 | 176.8 | 179.1 | 174.2 |
+| zerocheck: a round | 181.2 | 181.8 | 182.3 | 177.4 |
+| combining the values | 174.9 | 175.4 | 177.9 | 173.1 |
+| batching sumcheck: a round | 183.4 | 184.0 | | |
+| joining the tables: the claims | 183.4 | 184.0 | | |
+| joining the tables: proximity | 128.6 | 131.5 | | |
+| opening: folding rounds | 117.6 | 128.5 | 119.6 | 133.6 |
+| opening: out-of-domain samples | 151.0 | 155.0 | 150.0 | 155.8 |
+| opening: queries | 101.9 | 128.5 | 101.0 | 131.9 |
 | Poseidon2: trees and sponge; SHA-256: collisions | 128.0 | 128.0 | 104.0 | 128.0 |
 
 In the last circuit, at any setting: κ 182.8, `lam` 174.0, `gam` 175.6.
 
 - **At blowup 2³** the big step's queries give 101.4 and 128.0 bits.
-- **The multiplicities** are (256, 96, 8, 6, 48, 4, 4) for the big step at 100 bits and (64, 64, 8, 16, 6, 3,
+- **The multiplicities** are (96, 256, 12, 6, 128, 4, 6) for the big step at 100 bits and (64, 64, 8, 16, 6, 3,
   3) at 128; (6, 4, 6, 256) and (192, 8, 24, 3) for the last proof. A larger one raises the queries' term and
   lowers the folding and joining terms.
 - **With the Lean-checked bound** the folding and joining terms are smaller, so the multiplicities are too:
-  99.7 and 115.0 bits for the big step at 2², 99.8 and 113.4 at 2³, 100.7 and 121.9 for the last proof. The
-  joining term is then among the smallest, 99.8 to 100.4 at 100 bits. Reaching 128 this way takes more queries
-  or grinding in both steps.
+  100.4 and 115.0 bits for the big step at 2², 100.2 and 113.4 at 2³, 100.7 and 121.9 for the last proof. At
+  2² the joining term is then the smallest, 100.4. With the first round's 102 and 68 queries that the first
+  column asks for, the big step would stand at 99.7 and 99.8; it has 103 and 69. Reaching 128 this way takes
+  more queries or grinding in both steps.
 
 ## What this does not cover
 

@@ -124,6 +124,7 @@ def prepare():
         t1, tr1 = ledger.run_program(*args)
         pi = transactions.pi_of(bridge.bid, tr1.th())
         steps = emulate(ledger.encode(*args), pi)
+        (BUILD / "final.bin").unlink(missing_ok=True)          # a proof of an earlier batch
         (BUILD / "state.pkl").write_bytes(pickle.dumps({"bridge": bridge, "ws": ws, "t1": t1, "tr1": tr1, "du": (du1, du2),
                                                         "key": vk, "log": live_runs.LOG}))
         print(json.dumps({"bridge_id": bridge.bid.hex(), "pi": pi.hex(), "guest_steps": steps, "verifier_bytes": len(vscript)}))

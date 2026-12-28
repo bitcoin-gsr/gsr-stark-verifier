@@ -38,9 +38,10 @@ def air() -> bigstep.Air:
                        publics=c["publics"], degree=bigstep.degree(code))
 
 
-# The big step's WHIR parameters: the queries by (security bits, log blowup).
+# The big step's WHIR parameters: the queries by (security bits, log blowup). At 100 bits the first round has one
+# query more than the Johnson bound asks for, which the machine-checked agreement bound needs (SECURITY.md).
 KS = (5, 3, 3, 3, 3, 3, 3)
-QUERIES = {(100, 2): (102, 34, 26, 21, 17, 15, 13), (100, 3): (68, 29, 23, 19, 16, 14, 12),
+QUERIES = {(100, 2): (103, 34, 26, 21, 17, 15, 13), (100, 3): (69, 29, 23, 19, 16, 14, 12),
            (128, 2): (130, 43, 33, 26, 22, 19, 17), (128, 3): (86, 37, 29, 24, 20, 18, 16)}
 KEY = REPO / "build/zisk-key/sha256/provingKey"
 CONST = KEY / "zisk/vadcop_final_compressed/vadcop_final_compressed.const"
