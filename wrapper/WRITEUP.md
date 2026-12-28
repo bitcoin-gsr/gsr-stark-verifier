@@ -11,21 +11,21 @@ verified by one tapleaf script in the transaction that spends it. No trusted set
 | Verifier in Script | Spend |
 |---|---:|
 | ZisK's last proof checked directly (FRI, SHA-256), 128 bits | 266,853–294,663 WU |
-| Two-step wrap, 100 bits | 71,039 WU |
-| Two-step wrap, 128 bits | 97,150 WU |
+| Two-step wrap, 100 bits | 71,063 WU |
+| Two-step wrap, 128 bits | 97,173 WU |
 
-Measured on a node running the GSR branch, with ZisK's real proof. At 100 bits the script is 12,215 B and the
+Measured on a node running the GSR branch, with ZisK's real proof. At 100 bits the script is 12,239 B and the
 witness 58,332 B in 42 items.
 
 A real rollup settlement (two deposits, a transfer, a withdrawal) was mined on regtest under standard policy at
-76,293 WU. The same batch with a direct RISC Zero verifier in the same covenant is 286,799 WU.
+76,317 WU. The same batch with a direct RISC Zero verifier in the same covenant is 286,799 WU.
 
 ## Bytes bind, not varops
 
 | | Varops used | Funded by the weight |
 |---|---:|---:|
-| 100 bits | 618.5M | 709.9M (87%) |
-| 128 bits | 747.7M | 971.0M (77%) |
+| 100 bits | 618.6M | 710.1M (87%) |
+| 128 bits | 748.0M | 971.2M (77%) |
 
 The verifier is paid for by its own bytes at BIP 440's 10,000 varops per WU. Prime-field arithmetic needs no new
 opcode: a Goldilocks multiply is `OP_MUL OP_MOD` at 5,090 varops, a cubic-extension multiply 88,978.
@@ -43,7 +43,7 @@ zkVMs wrap their last proof for the EVM, usually in a pairing SNARK. Here the wr
 3. **The script** checks that last proof: 21, 14, 11 and 9 queries at 100 bits, with 20-bit grinding and
    26-byte digests.
 
-Of the 71,039 WU, the opening is 71%, the script 17%, the circuit's values and zerocheck 8%.
+Of the 71,063 WU, the opening is 71%, the script 17%, the circuit's values and zerocheck 8%.
 
 ## What a settlement pays per payment
 
@@ -65,9 +65,10 @@ numbers, and the code that produces them.
 
 ## Limits
 
-- **No written security proof.** Each opening's parameters come from a model of WHIR's proven bounds in the
-  Johnson regime. Two terms of the big step are outside it: three tables are batched into one opening, and no
-  out-of-domain sample precedes the constraint's challenges.
+- **The security argument is our own and unreviewed** (`SECURITY.md`). Its smallest error terms are 101.0 and
+  128.0 bits, on a proximity theorem of 2025 whose proof is published as an outline; with the weaker bound that
+  is checked in Lean, 99.7 and 115.0. It models Poseidon2 as a random permutation, also inside the circuit, as
+  every recursive STARK does.
 - **Soundness also rests on Poseidon2,** in a width-8 Goldilocks instance that has no published test vectors.
 - **The prover is slower:** 589 s for the settlement's batch against 375 s with RISC Zero on the same machine.
   ZisK takes 461 s of that; the two steps add 123 s where ZisK's own last stage takes 42 s.

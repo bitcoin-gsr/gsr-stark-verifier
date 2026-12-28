@@ -1,13 +1,14 @@
 """Proven-soundness and Script-weight model for a WHIR-based final proof layer in Tapleaf 0xC2.
 
 Soundness: re-implemented from the formulas of the Ethereum Foundation's soundcalc (SWIRL/WHIR calculator,
-snapshot 2026-10-30), not copied code. Regimes: unique decoding (UDR) and Johnson bound with multiplicity m (JBR),
-both proven. `check()` reproduces soundcalc's published OpenVM 2 root numbers.
+snapshot 2026-10-30), not copied code. Regimes: unique decoding (UDR), proven, and Johnson bound with multiplicity
+m (JBR), which rests on a theorem published with a proof outline (wrapper/SECURITY.md). `check()` reproduces
+soundcalc's published OpenVM 2 root numbers.
 
 Weight: proof bytes as witness (1 WU each) + item prefixes + script bytes; varops from BIP 440 v0.3.0 unit costs
 and the measured/estimated field kernels of projects/gsr-script-proofs. Labels: measured, cited, estimated.
 
-Unchanged from an earlier study of 2026-11-14 (gsr-script-wrap, unpublished). The wrapper's parameter searches
+The code is unchanged from an earlier study of 2026-11-14 (gsr-script-wrap, unpublished). The wrapper's parameter searches
 (last_stage.py, wrapper.py) use its soundness and weight functions; the commands below belong to that study.
 
     python3 -I whir_model.py check     # validation against published numbers

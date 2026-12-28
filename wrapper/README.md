@@ -27,6 +27,7 @@ and design are in `RESULTS.md`.
 | | `growth.py` | How the settlement and the guest's steps grow with the transfers in a batch |
 | `script-primitives/` | `whir_model.py`, `last_stage.py` | The security and weight model that picks each opening's parameters |
 | | `kernels.py`, `estimate.py`, `wrapper.py` | The earlier study of Script kernels and wrapper sizes, see its README |
+| `.` | `security.py`, `SECURITY.md` | Every soundness term of the two steps for the parameters used, and the argument behind them |
 
 ```bash
 cd wrapper/prover && cargo build --release --offline
@@ -58,32 +59,45 @@ Builds and proofs are kept in `last-circuit/build/`.
 - **Public values are an input,** except in the slot form (`scriptgen.source(..., slot=)`), which fixes the
   program's key, checks that the 64 output words fit 32 bits, and compares the output's SHA-256 with its input.
 - **One bridge settlement is verified.** `zisk-guest/settle.py` proves a batch of the rollup's program with
-  ZisK and mines its settlement on regtest: 76,293 WU against 286,799 WU with RISC Zero, proved in 589 s
+  ZisK and mines its settlement on regtest: 76,317 WU against 286,799 WU with RISC Zero, proved in 589 s
   against 375 s. The two exit leaves were not run. See `RESULTS.md`.
-- **No security proof is written.** Each opening's parameters come from the model of `script-primitives`
-  (proven bits under the Johnson bound). Two terms of the big step are not in it: the three tables are batched
-  into one opening by a challenge, and no out-of-domain sample fixes them before the constraint's challenges.
+- **The security argument is written, not reviewed by cryptographers** (`SECURITY.md`, `security.py`). Its
+  smallest error terms are 101.0 and 128.0 bits; with the one proximity bound that is machine checked, 99.7 and
+  115.0. It models Poseidon2 as a random permutation, also inside the circuit, takes the code's correctness
+  from tests and review, and takes ZisK's own soundness as given.
 - **Poseidon2 of width 8** is the reference instance for Goldilocks, which has no known-answer test. A Merkle
   node is a truncated permutation, as in Plonky3.
 - **A query's index is not read exactly.** The circuit splits the permutation's output as a number below 2⁶⁴,
   the verifier as one below p. A prover gains a factor of at most 1 + queries · 2⁻³².
-- **Free cells without effect.** A constant's row leaves its cell-number digits and three bits unconstrained,
-  and row 0 its register. The review confirmed that no constraint or sum depends on them.
+- **Free cells without effect.** A constant's row leaves four bits unconstrained. No constraint or sum reads
+  them there.
 - **The witness is made in Python,** 12 s. The Python provers are references for small systems only.
 - **Sibling checkouts:** `slot.py` and `zisk-guest` expect gsr-rollup (with its gsr-bridge submodule) beside this
   repository, and on macOS the `DYLD_LIBRARY_PATH` that gsr-bridge's README sets for its consensus runner.
 
 ## Review
 
-Five rounds of independent review. The first three were on the toy this directory began as, the fourth on the
-opening's size, the fifth on the finished system: one reviewer each for the circuit's soundness, the big step's
-soundness, and minimalism.
+Six rounds of independent review. The first three were on the toy this directory began as, the fourth on the
+opening's size, the fifth on the finished system (one reviewer each for the circuit's soundness, the big step's
+soundness, and minimalism), the sixth on the security argument.
 
 - **Round 5 found two breaks in the circuit and one smaller gap, now fixed and re-checked by the same reviewer.**
   - *The constants were not bound.* One comparison at a challenge tied the prover's constants to the machine's
     cells, but the prover chose them after the challenge. The machine now absorbs their digest first.
   - *A constant's row could feed the lookups.* Its multiplicity and read flag are now zero.
   - *Rows without input absorbed a free value.* It is now zero.
+- **Round 6, on the security argument, found one more break in the circuit and two smaller gaps, now fixed.**
+  Each showed when lemma 7 of `SECURITY.md` had to be written out.
+  - *The register's first value was free.* No row absorbs it, so a prover could choose it after the lookups'
+    challenges, and one row that multiplies by it could bring the lookups' sum to zero whatever the other rows
+    read. By the reviewer's analysis the lookups then bound nothing; no forged proof was built. It is now zero.
+  - *The last row was chosen after the first lookup challenge.* No attack was found, but the error could not be
+    bounded below 2⁻¹²⁷. The row now absorbs zero, and the bound is 2⁻¹⁷⁴.
+  - *A constant's row named a free cell,* which left 6⁶ more values of the second challenge with a free step.
+    It now names none.
+  - *In the argument:* the constants' digest has 192 bits, which needs a count of multicollisions; a tree node
+    is a truncated permutation, which collides under the inverse permutation, so binding needs the leaves'
+    sponges (lemma 8); and the model mixed Poseidon2's equations with a random permutation (now two parts).
 - **The big step:** no break. Taken: the constants' commitment is checked against the key's file, and the
   fixture's operands are asserted.
 - **Minimalism:** the Python provers share one zerocheck, verifier and script generator share one replay, the
@@ -94,6 +108,8 @@ Declined:
 | Suggestion | Saving | Why not now |
 |---|---|---|
 | One multiproof per round instead of paths | 1,900–3,500 WU on the earlier verifier | Uses 95% of the funded varops at 100 bits |
+| Chain the transcript's capacity into a query's index row | A paragraph of `SECURITY.md`, lemma 8 | Changes the big step's verifier and both provers; the argument covers it |
+| Absorb the constants' digest as more than one element | The multicollision count in lemma 7 | A row and Script bytes for a term that stands at 182 bits |
 | Final polynomial of 2⁸ coefficients, one round less | 1,400–5,500 WU on the earlier verifier | Built and measured before the real circuit; to redo on it |
 | Last-round leaves without their first element; 4-byte nonces; counted query numbers | 300–440 WU together | The same |
 | Make the index exact | none | A carried bit and a constraint for a 2⁻³² effect |

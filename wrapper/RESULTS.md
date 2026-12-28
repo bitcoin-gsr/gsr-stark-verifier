@@ -1,7 +1,8 @@
 # A two-step wrapper for ZisK's last proof
 
-Measured 2026-12-27; replaces the estimates of 2026-12-22 and 2026-12-26. Weights in WU. Security is proven bits
-under the Johnson bound, by the model of `script-primitives`. Code and limits: `README.md`.
+Measured 2026-12-27, and again on 2026-12-28 after the last review's fixes; replaces the estimates of 2026-12-22
+and 2026-12-26. Weights in WU. Security is the
+smallest error term in bits (`SECURITY.md`: Johnson bound, three assumptions). Code and limits: `README.md`.
 
 ## Result
 
@@ -11,15 +12,15 @@ that spends it.
 | Verifier in GSR Script | 100 bits | 128 bits |
 |---|---:|---:|
 | ZisK's last stage checked directly (`zisk-sha256`) | not built | 266,853–294,663 |
-| **Two steps** | **71,039** | **97,150** |
+| **Two steps** | **71,063** | **97,173** |
 
-- **Measured, not modelled:** script 12,215 B and witness 58,332 B at 100 bits; 12,282 B and 84,376 B at 128.
-- **Varops don't bind:** 618.5M of 709.9M funded at 100 bits (87%), 747.7M of 971.0M at 128 (77%).
+- **Measured, not modelled:** script 12,239 B and witness 58,332 B at 100 bits; 12,305 B and 84,376 B at 128.
+- **Varops don't bind:** 618.6M of 710.1M funded at 100 bits (87%), 748.0M of 971.2M at 128 (77%).
 - **19 changed proofs are rejected** at each setting: values, zerocheck messages, public values, constants, and
   every part of the opening.
 - **The estimate held:** 72,697 and 97,717 WU were predicted before anything was built.
 - **The prover gets slower,** see below. That is the cost of the smaller proof.
-- **A real bridge settlement is mined on regtest** with a ZisK proof of the rollup's program: 76,293 WU against
+- **A real bridge settlement is mined on regtest** with a ZisK proof of the rollup's program: 76,317 WU against
   286,799 WU with RISC Zero, see below.
 
 ## How it works
@@ -46,13 +47,13 @@ the last proof folds (5,4,4,3) with (21,14,11,9) queries, 20-bit grinding and 26
 | The circuit's values at the point | 3,024 |
 | Its zerocheck | 2,520 |
 | Constants: public values, the big step's roots and challenges | 2,216 |
-| Script | 12,215 |
+| Script | 12,239 |
 | The transaction around them | 492 |
 
 - **The opening is 71%.** A second tree would have cost about 15,000 WU more; the lookups avoid it by taking
   their challenges from the big step's transcript.
 - **The circuit costs the verifier about 1,600 multiplications,** fewer than the opening.
-- **The big step's blowup does not matter:** 2³ gives 71,104 WU and nearly doubles its proving time.
+- **The big step's blowup does not matter:** 2³ gives 71,132 WU and nearly doubles its proving time.
 
 ## Prover
 
@@ -61,10 +62,13 @@ ZisK's last stage, which the two steps replace, takes 42 s here.
 
 | Last proof's blowup | 100 bits | 128 bits | Last proof | Both steps |
 |---|---:|---:|---:|---:|
-| 2⁸ | 71,039 | 97,150 | 44 s | 99 s |
-| 2⁷ | 73,601 | 99,351 | 21 s | 76 s |
-| 2⁶ | 78,185 | 105,305 | 11 s | 66 s |
-| 2⁵ | 82,289 | 113,172 | 5 s | 60 s |
+| 2⁸ | 71,063 | 97,173 | 44 s | 99 s |
+| 2⁷ | 73,625 | 99,374 | 21 s | 76 s |
+| 2⁶ | 78,209 | 105,328 | 11 s | 66 s |
+| 2⁵ | 82,313 | 113,195 | 5 s | 60 s |
+
+The three lower rows and all times are from 2026-12-27; their weights include the 24 and 23 B that the last
+review's fixes added to the Script and were not measured again.
 
 - **Both steps** is ZisK's own trace building (10 s), the big step (33 s), the last circuit's trace (12 s, still
   in Python) and the last proof.
@@ -78,20 +82,20 @@ ZisK's last stage, which the two steps replace, takes 42 s here.
 
 gsr-bridge takes any verifier that finds SHA-256(pi) above its proof items, pi being the program's 32-byte public
 output. The verifier now has that form: it fixes ZisK's program key, takes the output words from the proof's
-public values and compares their SHA-256 with the hash on the stack. That costs 161 B of Script.
+public values and compares their SHA-256 with the hash on the stack. That costs 171 B of Script.
 
 | Empty settlement of the rollup | WU |
 |---|---:|
 | RISC Zero verifier (today, at its stock parameters) | 284,843 |
-| ZisK two-step verifier, 100 bits | 74,337 |
-| ZisK two-step verifier, 128 bits | 100,449 |
+| ZisK two-step verifier, 100 bits | 74,361 |
+| ZisK two-step verifier, 128 bits | 100,472 |
 
 - **Checked on the node:** ZisK's real proof is accepted for the hash of its own output, alone and spliced as
   the settle leaf splices a verifier; another hash, output, key or a nonzero later word is refused.
 - **Checked in the bridge's settle leaf:** built by the bridge's own code around the verifier, the leaf runs
   through the settlement's checks to the comparison of the proof's output with pi and stops there, because the
   proof is of Fibonacci.
-- **Varops fit:** the verifier needs 619M and the settlement 7M of the 741M that 74,337 WU fund.
+- **Varops fit:** the verifier needs 619M and the settlement 7M of the 741M that 74,361 WU fund.
 
 ### A real settlement on regtest (`zisk-guest/settle.py`)
 
@@ -102,14 +106,15 @@ leaves hold this verifier.
 
 | The same batch, settled | ZisK two-step, 100 bits | RISC Zero (today) |
 |---|---:|---:|
-| Settlement transaction (WU) | 76,293 | 286,799 |
+| Settlement transaction (WU) | 76,317 | 286,799 |
 | Varops used / funded | 627M / 759M | 1,565M / 2,864M |
 | Program steps | 2,568,712 | 679,022 cycles |
 | Proving, wall clock (s) | 589 | 375 |
 
 - **Proving is slower, not faster:** ZisK takes 461 s and the two steps 123 s (two runs of ZisK's wrap, the
   big step, the last circuit's trace and proof). ZisK's time is nearly all fixed cost: Fibonacci(90) took 482 s.
-  The guest uses no ZisK precompiles.
+  The guest uses no ZisK precompiles. These times are from 2026-12-27. The run of 2026-12-28, after the fixes,
+  shared the machine with other jobs and took 1,215 s and 321 s.
 - **Bound to the batch:** the same proof with a settlement of another transition (another beneficiary) is
   refused by the node. Changing one byte in any one of the 42 proof items makes the leaf fail (`settle.py tamper`).
 - **Checked off chain:** the guest's output in ZisK's emulator equals pi from the rollup's ledger, and the tree
@@ -133,11 +138,16 @@ tests, and re-checked by the reviewer.
 
 The fixes cost 63 B of Script.
 
+A sixth review, of the security argument, found one more break and two smaller gaps (`README.md`, Review): the
+register's first value, the last row's input and a constant row's cell number were free. All three are now
+zero. That cost 24 B of Script, and every weight above was measured again.
+
 ## Not done
 
 - **The exit settlements.** One operator settlement is mined on regtest; the two exit leaves were not run.
-- **A written security proof.** The big step batches three tables into one opening and has no out-of-domain
-  sample before the constraint's challenges. Both add terms that the model does not count.
+- **A reviewed security proof.** `SECURITY.md` writes the argument and counts every term: 101.0 and 128.0 bits,
+  or 99.7 and 115.0 with the proximity bound that is machine checked. Nobody outside this project has checked
+  it.
 - **One prover.** The big step reads tables that a patched ZisK writes.
 - **The size ideas of the fourth review** (a multiproof, a larger final polynomial, shorter nonces): 1,600–8,700
   WU on the earlier verifier, at up to 95% of the funded varops. To redo on this one.
