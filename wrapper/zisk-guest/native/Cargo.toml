@@ -1,0 +1,10 @@
+# The same program run natively: prints pi for a batch file, to compare with the guest's output.
+[package]
+name = "bridge-native"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+bridge-core = { path = "../../../../gsr-rollup/rollup/zkproof/core" }

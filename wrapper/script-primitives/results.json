@@ -1,0 +1,68 @@
+[
+ {
+  "kernel": "GF(2^64) multiply, spread form",
+  "varops": 43000,
+  "script_bytes": 231,
+  "note": ""
+ },
+ {
+  "kernel": "GF(2^128) multiply, spread form",
+  "varops": 65032,
+  "script_bytes": 430,
+  "note": ""
+ },
+ {
+  "kernel": "64-bit by 128-bit multiply, spread form, reduced mod the 128-bit polynomial",
+  "varops": 54368,
+  "script_bytes": 430,
+  "note": ""
+ },
+ {
+  "kernel": "packed to spread form, 1 word(s) at once, per 64-bit word",
+  "varops": 78516,
+  "script_bytes": 601,
+  "note": ""
+ },
+ {
+  "kernel": "packed to spread form, 4 word(s) at once, per 64-bit word",
+  "varops": 42980,
+  "script_bytes": 3269,
+  "note": ""
+ },
+ {
+  "kernel": "GF(2^128) multiply, packed, with OP_CLMUL priced as OP_MUL (stand-in: MUL in its place)",
+  "varops": 26224,
+  "script_bytes": 23,
+  "note": "hypothetical opcode"
+ },
+ {
+  "kernel": "Goldilocks^3 multiply (zisk/verifier/packed.py), canonical result",
+  "varops": 88978,
+  "script_bytes": 284,
+  "note": ""
+ },
+ {
+  "kernel": "Goldilocks multiply, OP_MUL then OP_MOD",
+  "varops": 5090,
+  "script_bytes": 11,
+  "note": ""
+ },
+ {
+  "kernel": "OP_MUL, 8 B by 8 B",
+  "varops": 1048,
+  "script_bytes": 1,
+  "note": ""
+ },
+ {
+  "kernel": "OP_MUL, 64 B by 64 B",
+  "varops": 6368,
+  "script_bytes": 1,
+  "note": ""
+ },
+ {
+  "kernel": "OP_MUL, 128 B by 128 B",
+  "varops": 20128,
+  "script_bytes": 1,
+  "note": ""
+ }
+]

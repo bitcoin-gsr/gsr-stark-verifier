@@ -14,6 +14,12 @@ mined on regtest.
 > commitments, FRI parameters and public inputs, not arbitrary STARK proofs. Use it at your own risk; see
 > [`LICENSE`](LICENSE) for the disclaimer of warranty and liability.
 
+Two more verifiers sit beside it, for ZisK, a RISC-V zkVM over Goldilocks. `zisk/` checks ZisK's last proof
+directly, at 266,853–294,663 WU. `wrapper/` replaces that proof by two smaller steps and checks the second, at
+**53,701 WU for 100 proven bits** under an argument of its own that nobody outside has reviewed
+([`wrapper/README.md`](wrapper/README.md)). Other parameter sets for the RISC Zero verifier are on branches:
+`proof-size` (161,727 WU at 100 proven bits) and `rate-16`.
+
 The code is extracted from [zkpinbtc/gsr-stark-verifier](https://github.com/zkpinbtc/gsr-stark-verifier)
 (`risc0-succinct/`, upstream `a10f734`). [Changes to the generator](#changes-to-the-generator) lists where the
 script now differs from that repository's.
@@ -294,6 +300,8 @@ tools/      build.sh, run.py, node.py (Taproot spend, evalscript, regtest), mete
 tests/      test_verifier.py
 prover/     risc0-v3.0.6.patch
 reports/    measured runs: plain.json, compress.json, gsr-build.json, journal-digest.json
+zisk/       a separate verifier, for ZisK's last proof at 128 proven bits (see zisk/README.md)
+wrapper/    ZisK's last proof replaced by two steps, 53,701 WU at 100 proven bits (see wrapper/README.md)
 ```
 
 ## Changes to the generator

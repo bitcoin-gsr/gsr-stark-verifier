@@ -1,0 +1,148 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 615d1df..838adf3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -180,34 +180,34 @@ zisk-gpu-witness = { path = "gpu-witness", version = "1.5.0-alpha" }
+ # proofman-starks-lib-c = { git = "https://github.com/0xPolygonHermez/pil2-proofman.git", branch = "pre-develop-1.5.0-alpha", version = "1.5.0-alpha" }
+ 
+ # Proofman crates.io (enable once pil2-proofman is published; use instead of the path/git blocks)
+-proofman = "1.5.0-alpha"
+-proofman-common = "1.5.0-alpha"
+-proofman-macros = "1.5.0-alpha"
+-proofman-verifier = { version = "1.5.0-alpha", default-features = false }
+-proofman-util = "1.5.0-alpha"
+-pil2-std-lib = "1.5.0-alpha"
+-proofman-witness = "1.5.0-alpha"
+-proofman-fields = "1.5.0-alpha"
+-proofman-pilfflonk = "1.5.0-alpha"
+-pil2-stark-setup = "1.5.0-alpha"
+-pil2-stark-recurser = "1.5.0-alpha"
+-pil2-pilout = "1.5.0-alpha"
+-proofman-starks-lib-c = "1.5.0-alpha"
++# proofman = "1.5.0-alpha"
++# proofman-common = "1.5.0-alpha"
++# proofman-macros = "1.5.0-alpha"
++# proofman-verifier = { version = "1.5.0-alpha", default-features = false }
++# proofman-util = "1.5.0-alpha"
++# pil2-std-lib = "1.5.0-alpha"
++# proofman-witness = "1.5.0-alpha"
++# proofman-fields = "1.5.0-alpha"
++# proofman-pilfflonk = "1.5.0-alpha"
++# pil2-stark-setup = "1.5.0-alpha"
++# pil2-stark-recurser = "1.5.0-alpha"
++# pil2-pilout = "1.5.0-alpha"
++# proofman-starks-lib-c = "1.5.0-alpha"
+ 
+ # Proofman Local development
+-# proofman = { path = "../pil2-proofman/proofman", version = "1.5.0-alpha" }
+-# proofman-common = { path = "../pil2-proofman/common", version = "1.5.0-alpha" }
+-# proofman-pilfflonk = { path = "../pil2-proofman/pilfflonk", version = "1.5.0-alpha" }
+-# proofman-macros = { path = "../pil2-proofman/macros", version = "1.5.0-alpha" }
+-# proofman-verifier = { path = "../pil2-proofman/verifier", version = "1.5.0-alpha", default-features = false }
+-# proofman-util = { path = "../pil2-proofman/util", version = "1.5.0-alpha" }
+-# pil2-std-lib = { path = "../pil2-proofman/pil2-components/lib/std/rs", version = "1.5.0-alpha" }
+-# proofman-witness = { path = "../pil2-proofman/witness", version = "1.5.0-alpha" }
+-# proofman-fields = { path = "../pil2-proofman/fields", version = "1.5.0-alpha" }
+-# pil2-stark-setup = { path = "../pil2-proofman/setup/pil2-stark", version = "1.5.0-alpha" }
+-# pil2-stark-recurser = { path = "../pil2-proofman/setup/stark-recurser", version = "1.5.0-alpha" }
+-# pil2-pilout = { path = "../pil2-proofman/pilout", version = "1.5.0-alpha" }
+-# proofman-starks-lib-c = { path = "../pil2-proofman/provers/starks-lib-c", version = "1.5.0-alpha" }
++proofman = { path = "../pil2-proofman/proofman", version = "1.5.0-alpha" }
++proofman-common = { path = "../pil2-proofman/common", version = "1.5.0-alpha" }
++proofman-pilfflonk = { path = "../pil2-proofman/pilfflonk", version = "1.5.0-alpha" }
++proofman-macros = { path = "../pil2-proofman/macros", version = "1.5.0-alpha" }
++proofman-verifier = { path = "../pil2-proofman/verifier", version = "1.5.0-alpha", default-features = false }
++proofman-util = { path = "../pil2-proofman/util", version = "1.5.0-alpha" }
++pil2-std-lib = { path = "../pil2-proofman/pil2-components/lib/std/rs", version = "1.5.0-alpha" }
++proofman-witness = { path = "../pil2-proofman/witness", version = "1.5.0-alpha" }
++proofman-fields = { path = "../pil2-proofman/fields", version = "1.5.0-alpha" }
++pil2-stark-setup = { path = "../pil2-proofman/setup/pil2-stark", version = "1.5.0-alpha" }
++pil2-stark-recurser = { path = "../pil2-proofman/setup/stark-recurser", version = "1.5.0-alpha" }
++pil2-pilout = { path = "../pil2-proofman/pilout", version = "1.5.0-alpha" }
++proofman-starks-lib-c = { path = "../pil2-proofman/provers/starks-lib-c", version = "1.5.0-alpha" }
+ 
+ # External dependencies
+ arc-swap = "1"
+diff --git a/cli/src/commands/dev/proofman_setup.rs b/cli/src/commands/dev/proofman_setup.rs
+index f6a39b2..e53888f 100644
+--- a/cli/src/commands/dev/proofman_setup.rs
++++ b/cli/src/commands/dev/proofman_setup.rs
+@@ -4,6 +4,7 @@ use zisk_build::ZISK_VERSION_MESSAGE;
+ mod compile_pil;
+ mod gen_exps;
+ mod rebuild_witness_libs;
++mod script_compressed_final;
+ mod setup;
+ mod setup_compressed_final;
+ mod setup_recursive_test;
+@@ -13,6 +14,7 @@ mod stats;
+ pub(crate) use compile_pil::ZiskProofmanCompilePil;
+ pub(crate) use gen_exps::ZiskProofmanGenExps;
+ pub(crate) use rebuild_witness_libs::ZiskProofmanRebuildWitnessLibs;
++pub(crate) use script_compressed_final::ZiskProofmanScriptCompressedFinal;
+ pub(crate) use setup::ZiskProofmanSetupSetup;
+ pub(crate) use setup_compressed_final::ZiskProofmanSetupCompressedFinal;
+ pub(crate) use setup_recursive_test::ZiskProofmanSetupRecursiveTest;
+@@ -38,6 +40,8 @@ pub(crate) enum ZiskProofmanSetupCommand {
+     /// Re-run only the `vadcop_final_compressed` stage on top of an existing
+     /// provingKey/<name>/vadcop_final/.
+     SetupCompressedFinal(ZiskProofmanSetupCompressedFinal),
++    /// Give an existing `vadcop_final_compressed` stage a hash family of its own (sha256).
++    ScriptCompressedFinal(ZiskProofmanScriptCompressedFinal),
+     /// Set up a test recursive circuit from a user-provided circom file.
+     SetupRecursiveTest(ZiskProofmanSetupRecursiveTest),
+     /// Rebuild every witness library (.so/.dylib) in an existing provingKey
+@@ -61,6 +65,7 @@ impl ProofmanSetupCmd {
+             ZiskProofmanSetupCommand::Stats(cmd) => cmd.run(),
+             ZiskProofmanSetupCommand::SetupSnark(cmd) => cmd.run(),
+             ZiskProofmanSetupCommand::SetupCompressedFinal(cmd) => cmd.run(),
++            ZiskProofmanSetupCommand::ScriptCompressedFinal(cmd) => cmd.run(),
+             ZiskProofmanSetupCommand::SetupRecursiveTest(cmd) => cmd.run(),
+             ZiskProofmanSetupCommand::RebuildWitnessLibs(cmd) => cmd.run(),
+             ZiskProofmanSetupCommand::GenExps(cmd) => cmd.run(),
+diff --git a/cli/src/commands/dev/proofman_setup/script_compressed_final.rs b/cli/src/commands/dev/proofman_setup/script_compressed_final.rs
+new file mode 100644
+index 0000000..c5bf440
+--- /dev/null
++++ b/cli/src/commands/dev/proofman_setup/script_compressed_final.rs
+@@ -0,0 +1,40 @@
++use anyhow::Result;
++use pil2_stark_setup::commands::script_compressed_final::{
++    run_script_compressed_final, ScriptCompressedFinalOptions,
++};
++use zisk_build::ZISK_VERSION_MESSAGE;
++use zisk_prover_backend::setup_logger;
++
++#[derive(clap::Args)]
++#[command(author, about, long_about = None, version = ZISK_VERSION_MESSAGE)]
++/// Give an existing `vadcop_final_compressed` stage SHA-256 and a FRI schedule of its own, so
++/// that Bitcoin Script can verify its proof. The stage's circuit is untouched.
++pub(crate) struct ZiskProofmanScriptCompressedFinal {
++    /// Build directory containing `provingKey/<name>/vadcop_final_compressed/`.
++    #[arg(short = 'b', long)]
++    build_dir: String,
++
++    /// log2 of the inverse rate
++    #[arg(long, default_value_t = 5)]
++    blowup: usize,
++
++    /// Proof-of-work bits before the queries are drawn
++    #[arg(long, default_value_t = 27)]
++    grinding_bits: usize,
++
++    /// Verbosity (-v, -vv)
++    #[arg(short = 'v', long, action = clap::ArgAction::Count)]
++    verbose: u8,
++}
++
++impl ZiskProofmanScriptCompressedFinal {
++    pub(crate) fn run(&self) -> Result<()> {
++        setup_logger(self.verbose.into());
++        let opts = ScriptCompressedFinalOptions {
++            build_dir: self.build_dir.clone(),
++            blowup: self.blowup,
++            grinding_bits: self.grinding_bits,
++        };
++        run_script_compressed_final(&opts)
++    }
++}
